@@ -12,12 +12,12 @@ import {
 } from "./textsatz.js";
 import { marked } from "./vendor/marked.esm.js";
 import { LOKALER_RECHNER, waehleQuelle } from "./daten.js";
-import { applyChange, titelZeile, zeilenAenderung } from "./aenderung.js";
+import { applyChange, locate, normalizeNachher, titelZeile, zeilenAenderung } from "./aenderung.js";
 import { markdownSetzen, markdownLesen, markdownKlartext } from "./markdown.js";
 import { kindOf } from "./zkn3.js";
 import { FARBEN, OHNE_FARBE, domLesen, feldHtml, klartext, zerlege, zusammensetzen } from "./format.js";
 import { exportHtml, exportName, leseExport } from "./export.js";
-import { Verlauf, anwenden, schrittVon } from "./verlauf.js";
+import { Verlauf, anwenden, schrittVon, textDiff } from "./verlauf.js";
 
 const $ = (sel, root = document) => root.querySelector(sel);
 const $$ = (sel, root = document) => [...root.querySelectorAll(sel)];
@@ -193,7 +193,8 @@ const state = {
   openMisc: new Set(), // Zettel, deren Sonstige Vermerke aufgeklappt sind
   saving: 0,
   sichernLaeuft: false,
-  reloadWanted: false,
+  felderOffen: new Set(), // Felder (Zettel + Feld) mit neuem Stand von anderswo, der noch ins Feld muss
+  strukturOffen: false, // die Gesamtansicht braucht eine neue Kapitelfolge, sobald niemand mehr schreibt
   lastError: null,
   title: "Roman",
 };
@@ -246,7 +247,10 @@ function uid() {
 // ------------------------------------------------------------------ Daten laden
 
 async function loadBook() {
-  const book = await quelle.buch();
+  buchUebernehmen(await quelle.buch());
+}
+
+function buchUebernehmen(book) {
   state.book = book;
   state.version = book.stand || book.file.version;
   state.title = bookTitle(book.file.name);
@@ -457,8 +461,9 @@ function vermerkeSumme(entry) {
   return entry.miscWords ? "Sonstige Vermerke" : "Sonstige Vermerke (keine)";
 }
 
-function headingHtml(entry, level) {
-  const meta = [
+/** Die Zeile über dem Titel: Abschnitt, Art, Länge, Zettel, Datum. */
+function kapitelOrt(entry) {
+  return [
     entry.pos ? sectionName(entry) : "nicht in der Anordnung",
     KIND_LABELS[entry.kind],
     `${formatNumber(entry.words)} Wörter`,
@@ -466,6 +471,10 @@ function headingHtml(entry, level) {
     `Zettel ${entry.id}`,
     entry.edited ? `geändert ${formatDate(entry.edited, false)}` : null,
   ].filter(Boolean).join(" · ");
+}
+
+function headingHtml(entry, level) {
+  const meta = kapitelOrt(entry);
   const tag = level === 1 ? "h2" : "h3";
   // Aufgeklappt bleibt aufgeklappt, auch wenn das Kapitel neu gesetzt wird
   const open = state.openMisc.has(entry.id);
@@ -563,7 +572,7 @@ function estimateHeight(entry) {
 }
 
 function showWhole(id, { offset = null } = {}) {
-  const key = [state.version, settings.szenen, state.term, state.book.entries.length].join("|");
+  const key = gesamtSchluessel();
   if (state.wholeKey === key && state.chapters.length) {
     scrollToChapter(id, true);
     return;
@@ -1094,7 +1103,18 @@ function handleSaveResult(entry, block, session, result, fertig) {
     detail = "siehe Hinweis oben";
   } else if (outcome === "gespeichert") status = "gespeichert";
   else if (result.status === "offen") status = "offen";
+  session.ergebnisZustand = status;
+  session.ergebnisMeldung = detail;
   zustand(session, status, detail);
+}
+
+/** Der Wortlaut, den der Speicher nach dieser Änderung hat – sofern anderswo nichts dazukam. */
+function erwarteterText(s, change) {
+  try {
+    return applyChange(s.raw, { ...change, feld: s.feld });
+  } catch {
+    return null;
+  }
 }
 
 function senden(session, change, fertig) {
@@ -1164,7 +1184,11 @@ function save(s, fertig) {
       }
       change = { ...s.letzte, nachher: s.letzte.vorher }; // wieder wie am Anfang: zurücknehmen
     }
-    if (!fertig && s.zustand !== "nichtGespeichert" && gleicheAenderung(change, s.letzte)) return;
+    if (!fertig && s.zustand !== "nichtGespeichert" && gleicheAenderung(change, s.letzte)) {
+      // wieder genau das, was zuletzt gesendet wurde: das ist gespeichert
+      if (s.zustand === "ungespeichert") zustand(s, s.ergebnisZustand ?? null, s.ergebnisMeldung ?? "");
+      return;
+    }
     s.sent = true;
     zustand(s, "speichert");
     sitzungMerken(s);
@@ -1172,7 +1196,12 @@ function save(s, fertig) {
     try {
       let result = await senden(s, change, fertig);
       if (result.status === "neu-ansetzen") {
-        neuAnsetzen(s, result.text, s.gesendet);
+        // Was bisher gesendet wurde, ist schon eingespielt. Weiter geht es von dem Stand aus, den das
+        // Feld zeigt – was inzwischen anderswo dazukam, setzt der Speicher an seiner Stelle ein (sonst
+        // würde es hier überschrieben). Das Feld zeigt es, sobald hier nicht mehr getippt wird.
+        const eigenerStand = s.letzte ? erwarteterText(s, s.letzte) : null;
+        if (eigenerStand !== null && typeof result.text === "string" && eigenerStand !== result.text) state.felderOffen.add(s.key);
+        neuAnsetzen(s, eigenerStand ?? result.text, s.gesendet);
         change = aenderungVon(s, jetzt);
         if (!change) {
           handleSaveResult(entryById(s.zettel), block, s, { ...result, status: "unveraendert" }, fertig);
@@ -1191,12 +1220,16 @@ function save(s, fertig) {
         toast("Nicht gespeichert: Konflikt", "Diese Stelle wurde inzwischen anderswo geändert. Dein Text bleibt im Feld – „Meine Fassung speichern“ oder „Bearbeitung verwerfen“.", 15000);
         return;
       }
+      // Kam inzwischen anderswo etwas in dieses Feld, zeigt es das, sobald hier nicht mehr getippt wird
+      const erwartet = erwarteterText(s, change);
+      if (erwartet !== null && typeof result.text === "string" && result.text !== erwartet) state.felderOffen.add(s.key);
       s.letzte = change;
       s.gesendet = jetzt;
       handleSaveResult(entryById(s.zettel), block, s, result, fertig);
       if (fertig) {
         const weiter = s.aktiv || (s.ed?.isConnected && edText(s.ed) !== jetzt);
-        if (weiter) neuAnsetzen(s, typeof result.text === "string" ? result.text : jetzt, jetzt); // während des Speicherns weitergeschrieben
+        // während des Speicherns weitergeschrieben: vom eigenen Stand aus weiter (wie bei neu-ansetzen)
+        if (weiter) neuAnsetzen(s, erwartet ?? (typeof result.text === "string" ? result.text : jetzt), jetzt);
         else abschliessen(s);
       }
     } catch (err) {
@@ -1210,6 +1243,7 @@ function save(s, fertig) {
       planeWiederholung(s);
     } finally {
       state.saving -= 1;
+      if (state.felderOffen.size || state.strukturOffen) planeNachholen();
     }
   };
   s.chain = (s.chain || Promise.resolve()).then(run, run);
@@ -1345,10 +1379,7 @@ function feldNeuSetzen(ed) {
 
 function nachEingabe(ed) {
   if (ed.isConnected && !ed._sitzung && !(document.activeElement === ed && document.hasFocus())) feldNeuSetzen(ed);
-  if (state.reloadWanted && !state.saving && !document.activeElement?.closest?.("#doc .ed")) {
-    state.reloadWanted = false;
-    poll();
-  }
+  if (state.felderOffen.size || state.strukturOffen) planeNachholen();
 }
 
 /** Getippt (oder formatiert): Sitzung aktuell halten, Rettungskopie, gleich speichern. */
@@ -1414,9 +1445,18 @@ doc.addEventListener("input", (event) => {
   markeSichtbar();
 });
 
+// Solange die Bildschirmtastatur ein Wort zusammensetzt, wird das Feld nie von außen neu gesetzt
+let komponiert = false;
+doc.addEventListener("compositionstart", () => { komponiert = true; });
+doc.addEventListener("compositionend", () => {
+  komponiert = false;
+  if (state.felderOffen.size) planeNachholen();
+});
+
 doc.addEventListener("focusout", (event) => {
   const ed = event.target.closest?.(".ed");
   if (!ed) return;
+  komponiert = false;
   if (istMaterial(ed)) {
     if (offenerSchritt?.ed === ed) schrittAbschliessen();
     materialFertig(ed);
@@ -2126,7 +2166,12 @@ async function openStatus() {
     const oben = o.zuletztOben ? ` Dieses Gerät (${o.geraet}) hat zuletzt ${kurzeZeit(o.zuletztOben, { lang: true })} hochgeladen.` : "";
     if (grundlage || oben) parts.push(`<p class="hint">${escapeHtml(grundlage + oben)}</p>`);
     if (o.ohneNetz) parts.push('<p class="hint">Ohne Verbindung geöffnet: Angezeigt wird der Stand, der zuletzt auf dieses Gerät geladen wurde.</p>');
-    parts.push('<p class="abmelden"><button class="tb" data-github="abmelden">Zugangsschlüssel auf diesem Gerät löschen</button></p>');
+    parts.push('<h4 class="zugang">Zugang</h4>');
+    if (quelle.passwortmanager) {
+      parts.push('<p><button class="btn" type="button" data-github="merken">Schlüssel im Passwortmanager speichern</button></p>'
+        + '<p class="hint">So kannst du den Zugang nach dem Löschen der Websitedaten wiederherstellen. Je nach Einstellung synchronisiert dein Passwortmanager den Schlüssel mit deinen anderen Geräten.</p>');
+    }
+    parts.push('<p><button class="tb" data-github="abmelden">Zugang aus dem Reader entfernen</button></p>');
   } else {
     if (git.changeCount) {
       const files = (git.changes || []).slice(0, 12).map((c) => `<li><div class="wo">${escapeHtml(c.path)}</div></li>`).join("");
@@ -2264,7 +2309,10 @@ function materialAbschliessen(s) {
   materialSitzungen.delete(s.datei);
   delete s.ed._material;
   if (s.ed.isConnected) {
-    if (s.stand !== undefined) materialSetzen(s.ed, s.stand);
+    if (s.stand !== undefined) {
+      materialSetzen(s.ed, s.stand);
+      if (state.view?.path === s.datei) state.materialText = s.stand;
+    }
     nummernBald(s.ed.closest('.blk'));
   }
 }
@@ -2303,7 +2351,13 @@ async function materialFertig(ed) {
       s.versuche = 0;
       setBlockState(block(), '');
       if (state.view?.path === s.datei) {
-        state.materialText = s.stand;
+        // Kam inzwischen anderswo etwas in die Datei, steht es noch nicht im Feld: dann merkt sich
+        // materialText den Stand ohne das – materialAuffrischen holt es, sobald hier niemand tippt.
+        let eigenerStand = null;
+        try {
+          eigenerStand = typeof state.materialText === 'string' ? applyChange(state.materialText, change) : null;
+        } catch { /* unbekannt: dann der gespeicherte Stand */ }
+        state.materialText = eigenerStand ?? s.stand;
         const title = $('h1', ed)?.textContent;
         if (title) updatePlace(null, title);
       }
@@ -2324,7 +2378,11 @@ async function materialFertig(ed) {
     if (edText(ed) !== s.vorher) {
       if (document.activeElement !== ed) return materialFertig(ed);
       materialEingabe(ed);
-    } else materialAbschliessen(s);
+    } else {
+      materialAbschliessen(s);
+      // Kam beim Speichern etwas von anderswo dazu: gleich ins Feld (die Schreibmarke bleibt)
+      if (state.view?.path === s.datei && state.materialText !== s.stand) materialAuffrischen();
+    }
   }
   zeigeUngesichert();
   zeigeStatus();
@@ -2594,7 +2652,24 @@ function schedulePoll(ms) {
   pollTimer = setTimeout(poll, ms ?? (document.hidden ? pause.versteckt : state.online ? pause.sichtbar : pause.offline));
 }
 
-async function poll() {
+// Nie zwei Abfragen zugleich: Wer fragt, während eine läuft, bekommt die nächste (die dann auch
+// sieht, was sich inzwischen getan hat).
+let pollLauf = null;
+let pollDanach = null;
+function poll() {
+  if (pollLauf) {
+    const weiter = () => {
+      pollDanach = null;
+      return poll();
+    };
+    pollDanach ??= pollLauf.then(weiter, weiter);
+    return pollDanach;
+  }
+  pollLauf = pollEinmal().finally(() => { pollLauf = null; });
+  return pollLauf;
+}
+
+async function pollEinmal() {
   clearTimeout(pollTimer);
   try {
     const status = await quelle.status();
@@ -2614,11 +2689,11 @@ async function poll() {
         && !materialSitzungen.has(state.view.path)) {
       showMissing("Diese Datei gehört nicht mehr zum Material.");
     }
+    // Neuer Stand von anderswo: in die offene Seite einsetzen – auch während hier geschrieben wird
     const stand = status.stand || status.version;
-    if (stand && state.book && stand !== state.version) {
-      if (document.activeElement?.closest?.("#doc .ed") || state.saving) state.reloadWanted = true;
-      else await reloadBook(false, status);
-    }
+    if (stand && state.book && stand !== state.version) await auffrischen();
+    else if (state.felderOffen.size || state.strukturOffen) nachholen();
+    await materialAuffrischen();
   } catch (err) {
     if (err?.zugang) {
       zeigeEinrichtung(err.message);
@@ -2656,6 +2731,445 @@ document.addEventListener("visibilitychange", () => {
   if (!document.hidden) poll();
   else schedulePoll();
 });
+
+// Zurück in dieses Fenster (etwa vom Handy wieder ans Chromebook): gleich nachsehen
+window.addEventListener("focus", () => {
+  if (quelle && state.book && !document.hidden) poll();
+});
+
+// ------------------------------------------------------------------ Neuer Stand von anderswo – wie bei Google Docs
+// Kommt ein neuer Stand (vom anderen Gerät über GitHub, auf dem Laptop von unterwegs oder aus einem
+// zweiten Fenster), wird er in die offene Seite eingesetzt, ohne sie neu aufzubauen: Geänderte
+// Felder bekommen den neuen Wortlaut, die Schreibmarke und das, was gerade im Bild ist, bleiben an
+// ihrer Stelle im Text, die neue Stelle leuchtet kurz auf. Das gilt auch für das Feld, in dem die
+// Schreibmarke steht. Wird darin gerade getippt, kommt der neue Stand dazu, sobald das Getippte
+// gespeichert ist (gut eine Sekunde Pause) – Getipptes wird nie überschrieben.
+
+const ANZEIGE_FELDER = ["title", "content", "misc"];
+const BLOECKE = "h1,h2,h3,h4,h5,h6,p,li,pre,td,th";
+let neueStellen = [];
+
+/** Der Klartext eines Feldes, so gezählt, wie setzeAuswahl die Stellen zählt. */
+const klarText = (ed) => textStellen(ed).plain;
+
+function klarOffset(ed, node, offset) {
+  const r = document.createRange();
+  r.selectNodeContents(ed);
+  r.setEnd(node, offset);
+  return textStellen(r.cloneContents()).plain.length;
+}
+
+/** Wo die Auswahl im Klartext eines Feldes steht (oder null). */
+function auswahlKlar(ed) {
+  const selection = window.getSelection();
+  if (!selection.rangeCount || !ed.contains(selection.anchorNode)) return null;
+  const range = selection.getRangeAt(0);
+  return { start: klarOffset(ed, range.startContainer, range.startOffset), end: klarOffset(ed, range.endContainer, range.endOffset) };
+}
+
+/** Wohin eine Stelle im alten Text im neuen Text gehört. */
+function neueStelle(offset, alt, neu) {
+  const d = textDiff(alt, neu);
+  if (offset <= d.at) return offset;
+  if (offset >= d.at + d.alt.length) return offset + d.neu.length - d.alt.length;
+  // Mitten im geänderten Bereich (etwa zwischen zwei Änderungen): dieselbe Umgebung wiederfinden
+  const vor = alt.slice(Math.max(0, offset - 40), offset);
+  const nach = alt.slice(offset, offset + 40);
+  for (const [muster, versatz] of [[vor + nach, vor.length], [vor, vor.length], [nach, 0]]) {
+    if (!muster) continue;
+    let best = -1;
+    for (let i = neu.indexOf(muster); i >= 0; i = neu.indexOf(muster, i + 1)) {
+      if (best < 0 || Math.abs(i + versatz - offset) < Math.abs(best + versatz - offset)) best = i;
+    }
+    if (best >= 0) return best + versatz;
+  }
+  return Math.min(offset, neu.length);
+}
+
+function rechteckBei(ed, offset) {
+  const found = knotenBei(textStellen(ed).stellen, offset);
+  if (!found) return null;
+  const at = Math.max(0, Math.min(offset - found[1], found[0].length));
+  const r = document.createRange();
+  r.setStart(found[0], at);
+  r.setEnd(found[0], at);
+  const rect = r.getClientRects()[0] || r.getBoundingClientRect();
+  return rect && (rect.height || rect.top) ? rect : null; // ein leeres Rechteck sagt nichts über die Lage
+}
+
+/** Was von diesem Feld gerade im Bild ist: die Schreibmarke, sonst die oberste Zeile. */
+function sichtMerken(ed, stelle) {
+  const box = ed.getBoundingClientRect();
+  const oben = readingTop() + 4;
+  const unten = window.visualViewport ? window.visualViewport.height : window.innerHeight;
+  if (box.bottom <= oben || box.top >= unten) return null;
+  const imBild = (rect) => rect && rect.bottom > oben && rect.top < unten;
+  if (stelle) {
+    const rect = rechteckBei(ed, stelle.end);
+    if (imBild(rect)) return { offset: stelle.end, top: rect.top };
+  }
+  const x = box.left + Math.min(24, box.width / 2);
+  const y = Math.max(box.top + 2, oben + 2);
+  let node = null;
+  let offset = 0;
+  try {
+    if (document.caretPositionFromPoint) {
+      const p = document.caretPositionFromPoint(x, y);
+      node = p?.offsetNode;
+      offset = p?.offset ?? 0;
+    } else if (document.caretRangeFromPoint) {
+      const r = document.caretRangeFromPoint(x, y);
+      node = r?.startContainer;
+      offset = r?.startOffset ?? 0;
+    }
+  } catch {
+    return null;
+  }
+  if (!node || !ed.contains(node)) return null;
+  const klar = klarOffset(ed, node, offset);
+  const rect = rechteckBei(ed, klar);
+  return rect ? { offset: klar, top: rect.top } : null;
+}
+
+function sichtHalten(ed, anker, alt, neu) {
+  if (!anker) return;
+  const rect = rechteckBei(ed, neueStelle(anker.offset, alt, neu));
+  const d = rect ? rect.top - anker.top : 0;
+  if (Math.abs(d) > 1) window.scrollBy(0, d);
+}
+
+/** Neue Zeilen eines Feldes merken: Sie leuchten gleich kurz auf. */
+function neueZeilenMerken(ed, alt) {
+  const uebrig = new Map();
+  for (const zeile of alt.split("\n")) uebrig.set(zeile, (uebrig.get(zeile) || 0) + 1);
+  const { stellen, plain } = textStellen(ed);
+  const punkt = (offset) => {
+    const found = knotenBei(stellen, offset);
+    return found ? [found[0], Math.max(0, Math.min(offset - found[1], found[0].length))] : [ed, ed.childNodes.length];
+  };
+  let pos = 0;
+  for (const zeile of plain.split("\n")) {
+    const n = uebrig.get(zeile) || 0;
+    if (n) uebrig.set(zeile, n - 1);
+    else if (zeile.trim()) {
+      try {
+        const range = document.createRange();
+        range.setStart(...punkt(pos));
+        range.setEnd(...punkt(pos + zeile.length));
+        neueStellen.push(range);
+      } catch {
+        /* nur Komfort */
+      }
+    }
+    pos += zeile.length + 1;
+  }
+}
+
+const blattBloecke = (ed) => $$(BLOECKE, ed).filter((el) => !el.querySelector(BLOECKE));
+
+function neueBloeckeMerken(ed, alt) {
+  const uebrig = new Map();
+  for (const text of alt) uebrig.set(text, (uebrig.get(text) || 0) + 1);
+  for (const el of blattBloecke(ed)) {
+    const n = uebrig.get(el.textContent) || 0;
+    if (n) uebrig.set(el.textContent, n - 1);
+    else if (el.textContent.trim()) {
+      const range = document.createRange();
+      range.selectNodeContents(el);
+      neueStellen.push(range);
+    }
+  }
+}
+
+function zeigeNeues() {
+  const ranges = neueStellen;
+  neueStellen = [];
+  if (!ranges.length || typeof Highlight !== "function" || !CSS.highlights) return;
+  CSS.highlights.set("anderswo", new Highlight(...ranges));
+  clearTimeout(zeigeNeues.timer);
+  zeigeNeues.timer = setTimeout(() => CSS.highlights.delete("anderswo"), 2500);
+}
+
+/** Wird in diesem Feld gerade nichts getan (nichts Ungespeichertes, kein Speichern, kein Konflikt)? */
+function sitzungRuhig(s) {
+  if (!s || s.erledigt) return true;
+  if (["ungespeichert", "speichert", "nichtGespeichert", "konflikt", "fehler"].includes(s.zustand)) return false;
+  const ed = s.ed?.isConnected ? s.ed : null;
+  if (!ed || (komponiert && document.activeElement === ed)) return false;
+  const jetzt = edText(ed);
+  return s.sent ? jetzt === s.gesendet : !aenderungVon(s, jetzt);
+}
+
+/** Steht die eigene, schon gesendete Änderung im neuen Stand? (Sonst ist es ein Konflikt.) */
+function enthaeltEigenes(text, change, feld) {
+  if (feld === "title") return titelZeile(change.nachher) === text;
+  const nachher = normalizeNachher(change.nachher);
+  if (!nachher.trim()) return true; // gelöscht: das lässt sich nicht nachsehen
+  try {
+    locate(text, nachher, Number.isInteger(change.start) ? change.start : 0);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** Die Sitzung eines Feldes, das eben den neuen Stand bekam, rechnet ab jetzt von dort aus. */
+function neuVerankern(s, ed, neu) {
+  // Was sie schon gesendet hat, ist gespeichert: als fertig melden, damit es gleich eingespielt wird
+  if (s.sent && s.letzte) {
+    quelle.aendern({ zettel: s.zettel, feld: s.feld, start: s.letzte.start, vorher: s.letzte.vorher, nachher: s.letzte.nachher,
+      sitzung: s.id, fertig: true }).catch(() => {});
+  }
+  rettung.loeschen(s.key);
+  s.raw = neu;
+  s.ursprung = neu;
+  s.basis = s.feld === "title" ? neu : edText(ed);
+  s.jetzt = s.basis;
+  s.id = uid();
+  s.letzte = null;
+  s.sent = false;
+  s.gesendet = null;
+  s.konfliktText = null;
+}
+
+/** Ein Feld auf den neuen Stand setzen. false: Hier wird gerade geschrieben – später noch einmal. */
+function feldAuffrischen(ed, entry, feld) {
+  if (!ed.isConnected) return true;
+  const s = sitzungen.get(fkey(entry.id, feld));
+  if (s && !sitzungRuhig(s)) return false;
+  if (!s && komponiert && document.activeElement === ed) return false;
+  const neu = fieldText(entry, feld);
+  if (gleicherText(neu, edText(ed), feld)) return true;
+  // Fehlt darin, was hier eben gespeichert wurde, wurde dieselbe Stelle zugleich anderswo geändert:
+  // Dann bleibt das Feld, wie es ist – beim Verlassen meldet das Speichern den Konflikt.
+  if (s?.sent && s.letzte && !enthaeltEigenes(neu, s.letzte, feld)) return true;
+  if (offenerSchritt?.ed === ed) schrittAbschliessen(); // Rückgängig nimmt nur Eigenes zurück
+  const alt = klarText(ed);
+  const stelle = document.activeElement === ed ? auswahlKlar(ed) : null;
+  const anker = sichtMerken(ed, stelle);
+  if (feld === "title") ed.textContent = neu;
+  else {
+    const { html } = feldHtml(neu, { term: state.term, markClass: feld === "misc" ? "treffer-v" : "treffer", formate: feld === "content" });
+    ed.innerHTML = html + (neu.endsWith("\n") ? '<br data-ende="">' : "");
+  }
+  const jetzt = klarText(ed);
+  if (stelle) setzeAuswahl(ed, { start: neueStelle(stelle.start, alt, jetzt), end: neueStelle(stelle.end, alt, jetzt) });
+  sichtHalten(ed, anker, alt, jetzt);
+  if (s) neuVerankern(s, ed, neu);
+  if (feld === "content") nummernBald(ed.closest(".blk"));
+  neueZeilenMerken(ed, alt);
+  return true;
+}
+
+/** Ein Kapitel (oder einen Zettel) auf den neuen Stand bringen, ohne es neu zu setzen. */
+function kapitelAuffrischen(container, entry, geaendert) {
+  if (!container || !entry) return;
+  const heading = $(":scope > .kind-heading", container);
+  if (heading) {
+    const ort = $(":scope > .kap-ort", heading);
+    const text = kapitelOrt(entry);
+    if (ort && ort.textContent !== text) ort.textContent = text;
+    const pc = $(":scope > .pc", heading);
+    const note = desktopNote(entry);
+    if (!note) pc?.remove();
+    else {
+      const neu = document.createElement("div");
+      neu.innerHTML = note;
+      if (!pc) heading.append(neu.firstElementChild);
+      else if (pc.innerHTML !== neu.firstElementChild.innerHTML) pc.replaceWith(neu.firstElementChild);
+    }
+    const details = $(":scope > details.vermerke", heading);
+    if (details) {
+      details.classList.toggle("leer", !entry.miscWords);
+      const summary = $("summary", details);
+      if (summary && summary.textContent !== vermerkeSumme(entry)) summary.textContent = vermerkeSumme(entry);
+    }
+  }
+  for (const ed of $$(".blk[data-feld] > .ed", container)) {
+    const feld = feldVonEd(ed);
+    const key = fkey(entry.id, feld);
+    if (!geaendert.has(key) || (feld === "misc" && entry.misc === undefined)) continue;
+    if (!feldAuffrischen(ed, entry, feld)) state.felderOffen.add(key);
+  }
+}
+
+const gesamtSchluessel = () => [state.version, settings.szenen, state.term, state.book.entries.length].join("|");
+const gesamtFolge = () => (state.book ? JSON.stringify([state.book.sections.map((x) => [x.name, x.separator]),
+  visibleEntries().map((e) => [e.id, e.section])]) : "");
+
+/** Die Ansicht ganz neu setzen (an derselben Stelle). */
+async function ansichtNeuSetzen() {
+  const position = capturePosition();
+  const y = window.scrollY;
+  const v = state.view;
+  if (v?.mode === "kapitel") showChapter(v.id, { restore: y, toHit: false });
+  else if (v?.mode === "gesamt") showWhole(position?.id, { offset: position?.offset });
+  else if (v?.mode === "zettel") await showZettel(v.id, { restore: y });
+}
+
+/** Noch dieselbe Ansicht? (In der Gesamtansicht wechselt beim Scrollen nur das Kapitel, an dem man liest.) */
+function gleicheAnsicht(a, b) {
+  if (!a || !b || a.mode !== b.mode) return a === b;
+  return a.mode === "gesamt" || (a.id === b.id && a.path === b.path);
+}
+
+let auffrischenKette = Promise.resolve();
+/** Neuer Stand von anderswo: in die offene Seite einsetzen (nie zwei zugleich). */
+function auffrischen() {
+  auffrischenKette = auffrischenKette.then(auffrischenLauf, auffrischenLauf);
+  return auffrischenKette;
+}
+
+async function auffrischenLauf() {
+  const v = state.view;
+  const alt = new Map([...[...state.extra].map(([id, e]) => [id, { ...e }]), ...state.entriesById]);
+  const altFolge = gesamtFolge();
+  const book = await quelle.buch();
+  // Sonstige Vermerke kommen nicht mit dem Buch: die angezeigten neu holen
+  const miscIds = [...new Set($$("details.vermerke[data-geladen]", doc).map((d) => d.dataset.id))];
+  const misc = new Map();
+  await Promise.all(miscIds.map(async (id) => {
+    try {
+      misc.set(id, await quelle.zettel(id));
+    } catch {
+      /* dann bleibt der bekannte Stand */
+    }
+  }));
+  let extra = null;
+  if (v?.mode === "zettel" && state.extra.has(String(v.id))) {
+    try {
+      extra = await quelle.zettel(v.id);
+    } catch {
+      /* dito */
+    }
+  }
+  if (!gleicheAnsicht(state.view, v)) return; // inzwischen woanders: das nächste Nachsehen holt es nach
+  buchUebernehmen(book);
+  for (const id of miscIds) {
+    const entry = entryById(id);
+    const z = misc.get(id);
+    if (!entry) continue;
+    if (z) {
+      entry.misc = z.misc;
+      entry.miscWords = z.miscWords;
+    } else if (alt.get(id)?.misc !== undefined) entry.misc = alt.get(id).misc;
+  }
+  if (extra) {
+    Object.assign(state.extra.get(String(v.id)), { title: extra.title, text: extra.content, misc: extra.misc, kind: extra.kind,
+      words: extra.words, miscWords: extra.miscWords, edited: extra.edited });
+  }
+  const geaendert = new Set(state.felderOffen);
+  state.felderOffen = new Set();
+  for (const [id, entry] of [...state.extra, ...state.entriesById]) {
+    const vorher = alt.get(id);
+    if (!vorher) continue;
+    for (const feld of ANZEIGE_FELDER) {
+      if (feld === "misc" && (entry.misc === undefined || vorher.misc === undefined)) continue;
+      if (fieldText(vorher, feld) !== fieldText(entry, feld)) geaendert.add(fkey(id, feld));
+    }
+  }
+  if (v?.mode === "kapitel") {
+    const entry = entryById(v.id);
+    const container = chapterContainer(v.id);
+    if (!entry?.pos || !container) {
+      showChapter(v.id, { restore: window.scrollY, toHit: false }); // nicht mehr in der Anordnung: das sagt die Seite
+    } else {
+      kapitelAuffrischen(container, entry, geaendert);
+      const nav = $(":scope > .kap-nav", doc);
+      const html = navHtml(entry);
+      if (nav) nav.outerHTML = html;
+      else if (html) doc.insertAdjacentHTML("beforeend", html);
+      updatePlace(entry);
+      markCurrent(entry.id);
+    }
+  } else if (v?.mode === "gesamt") {
+    for (const container of state.chapters) kapitelAuffrischen(container, entryById(container.dataset.zettel), geaendert);
+    if (gesamtFolge() !== altFolge) {
+      // Kapitel kamen dazu, fielen weg oder stehen anders: neu setzen – aber nie unter der Schreibmarke
+      if (document.activeElement?.closest?.("#doc .ed") || state.saving) state.strukturOffen = true;
+      else await ansichtNeuSetzen();
+    } else {
+      state.wholeKey = gesamtSchluessel();
+      if (state.currentWhole && entryById(state.currentWhole)) updatePlace(entryById(state.currentWhole));
+    }
+  } else if (v?.mode === "zettel") {
+    kapitelAuffrischen(chapterContainer(v.id), entryById(v.id), geaendert);
+  }
+  zeigeNeues();
+}
+
+let nachholenTimer = null;
+function planeNachholen() {
+  clearTimeout(nachholenTimer);
+  nachholenTimer = setTimeout(nachholen, 50);
+}
+
+/** Was eben nicht ging (es wurde gerade geschrieben), jetzt nachholen. */
+function nachholen() {
+  clearTimeout(nachholenTimer);
+  if (state.felderOffen.size) {
+    const keys = [...state.felderOffen];
+    state.felderOffen = new Set();
+    for (const key of keys) {
+      const [zettel, feld] = key.split("\u0000");
+      const entry = entryById(zettel);
+      if (!entry || (feld === "misc" && entry.misc === undefined)) continue;
+      for (const ed of $$(`.kapitel[data-zettel="${CSS.escape(zettel)}"] .blk[data-feld="${feld}"] > .ed`, doc)) {
+        if (!feldAuffrischen(ed, entry, feld)) state.felderOffen.add(key);
+      }
+    }
+  }
+  if (state.strukturOffen && !document.activeElement?.closest?.("#doc .ed") && !state.saving) {
+    state.strukturOffen = false;
+    ansichtNeuSetzen();
+  }
+  zeigeNeues();
+}
+
+/** Das offene Material auf den neuen Stand bringen (wie ein Feld: nie über Getipptes). */
+let materialLauf = null;
+function materialAuffrischen() {
+  // Eine Datei, die nicht mehr zum Material gehört, nicht mehr abfragen (siehe poll: Hinweis nach dem Verlassen)
+  if (state.view?.mode !== "material" || !state.material.some((m) => m.path === state.view.path)) return Promise.resolve();
+  materialLauf ??= materialAuffrischenLauf().finally(() => { materialLauf = null; });
+  return materialLauf;
+}
+
+async function materialAuffrischenLauf() {
+  const v = state.view;
+  let text;
+  try {
+    text = await quelle.materialText(v.path);
+  } catch {
+    return; // nicht erreichbar oder nicht mehr da: siehe poll
+  }
+  const ed = $(".md-editor", doc);
+  if (!gleicheAnsicht(state.view, v) || !ed || typeof text !== "string" || text === state.materialText) return;
+  const s = ed._material;
+  if (s && (s.promise || s.konflikt || s.versuche || edText(ed) !== s.vorher)) return; // es wird geschrieben: beim nächsten Mal
+  if (komponiert && document.activeElement === ed) return;
+  if (offenerSchritt?.ed === ed) schrittAbschliessen();
+  const alteBloecke = blattBloecke(ed).map((el) => el.textContent);
+  const alt = klarText(ed);
+  const stelle = document.activeElement === ed ? auswahlKlar(ed) : null;
+  const anker = sichtMerken(ed, stelle);
+  materialSetzen(ed, text);
+  state.materialText = text;
+  if (s) {
+    rettung.loeschen(materialKey(s));
+    s.id = uid();
+    s.vorher = edText(ed);
+    s.stand = text;
+  }
+  const jetzt = klarText(ed);
+  if (stelle) setzeAuswahl(ed, { start: neueStelle(stelle.start, alt, jetzt), end: neueStelle(stelle.end, alt, jetzt) });
+  sichtHalten(ed, anker, alt, jetzt);
+  nummernBald(ed.closest(".blk"));
+  const titel = $("h1", ed)?.textContent;
+  if (titel) updatePlace(null, titel);
+  neueBloeckeMerken(ed, alteBloecke);
+  zeigeNeues();
+}
 
 // ------------------------------------------------------------------ Export: der ganze Stand als Datei
 
@@ -2734,24 +3248,33 @@ function zeigeEinrichtung(meldung = "", { auswahl = [], frageRepo = false, schlu
     : frageRepo ? '<label>Repository <input type="text" id="repo" placeholder="name/repository" autocomplete="off" spellcheck="false"></label>' : "";
   doc.innerHTML = `<div class="einrichten">
     <h2>Den Roman hier öffnen</h2>
-    <p>Der Reader lädt den Roman aus deinem privaten GitHub-Repository – so, wie du ihn zuletzt auf dem Laptop gesichert hast. Was du hier schreibst, kommt in die zkn3, sobald der Reader auf dem Laptop läuft.</p>
-    <p>Dafür braucht er einmal einen Zugangsschlüssel:</p>
-    <ol>
-      <li><a href="${escapeHtml(quelle.schluesselLink)}" target="_blank" rel="noopener noreferrer">Schlüssel bei GitHub anlegen</a> (Name, Laufzeit und Berechtigung sind schon ausgefüllt). Unter <b>Repository access</b> wählst du <b>Only select repositories</b> und dort dein Roman-Repository, dann ganz unten <b>Generate token</b>.</li>
-      <li>Den angezeigten Schlüssel kopieren und hier einfügen:</li>
-    </ol>
-    <form id="verbinden" autocomplete="off">
-      <input type="text" id="schluessel" class="verdeckt" placeholder="github_pat_…" spellcheck="false" aria-label="Zugangsschlüssel" value="${escapeHtml(schluessel)}">
+    <p>Dein Roman liegt privat bei GitHub. Wenn du die Websitedaten gelöscht hast, kannst du denselben gültigen Schlüssel wieder verwenden.</p>
+    ${quelle.passwortmanager && !frageRepo ? '<button class="btn primary" type="button" id="passwortmanager">Mit Passwortmanager öffnen</button>' : ""}
+    <form id="verbinden" method="post">
+      <input type="text" name="username" autocomplete="username" value="${escapeHtml(quelle.zugangsname)}" hidden>
+      <label for="schluessel">GitHub-Zugangsschlüssel</label>
+      <input type="password" id="schluessel" name="password" autocomplete="current-password" placeholder="github_pat_…" required>
       ${repoFeld}
       <button class="btn primary" type="submit">Verbinden</button>
     </form>
-    ${meldung ? `<p class="problem" role="alert">${escapeHtml(meldung)}</p>` : ""}
-    <p class="hint">Der Schlüssel bleibt nur in diesem Browser gespeichert.</p>
+    <p class="problem" role="alert"${meldung ? "" : " hidden"}>${escapeHtml(meldung)}</p>
+    <p class="hint">Wähle im Feld den gespeicherten Schlüssel aus oder füge ihn ein. Gib hier kein persönliches Passwort ein. Der Reader merkt sich den Zugang in diesem Browser.</p>
+    <details>
+      <summary>Schlüssel fehlt oder ist abgelaufen?</summary>
+      <ol>
+        <li><a href="${escapeHtml(quelle.schluesselLink)}" target="_blank" rel="noopener noreferrer">Schlüssel bei GitHub anlegen</a>. Name, Laufzeit und Berechtigung sind schon ausgefüllt.</li>
+        <li>Unter <b>Repository access</b> wählst du <b>Only select repositories</b> und dein Roman-Repository. Klicke unten auf <b>Generate token</b>.</li>
+        <li>Kopiere den Schlüssel, füge ihn oben ein und wähle <b>Verbinden</b>. Wenn dein Passwortmanager das Speichern anbietet, kannst du den Schlüssel dort für später aufheben.</li>
+      </ol>
+    </details>
   </div>`;
-  $("#verbinden").addEventListener("submit", async (event) => {
-    event.preventDefault();
-    const button = $("#verbinden button");
-    const token = $("#schluessel").value;
+  const form = $("#verbinden");
+  const feld = $("#schluessel");
+  const manager = $("#passwortmanager");
+  const button = $("button", form);
+  if (schluessel) feld.value = schluessel;
+  async function verbinden(token) {
+    if (manager) manager.disabled = true;
     button.disabled = true;
     button.textContent = "Verbinde …";
     const result = await quelle.verbinden(token, $("#repo")?.value || "");
@@ -2759,20 +3282,46 @@ function zeigeEinrichtung(meldung = "", { auswahl = [], frageRepo = false, schlu
       location.reload();
       return;
     }
-    zeigeEinrichtung(result.meldung, { auswahl: result.auswahl || [], frageRepo: result.frageRepo, schluessel: token });
+    zeigeEinrichtung(result.meldung, { ...result, schluessel: result.frageRepo ? token : "" });
+  }
+  form.addEventListener("submit", (event) => {
+    event.preventDefault();
+    if (!button.disabled) verbinden(feld.value);
+  });
+  manager?.addEventListener("click", async () => {
+    manager.disabled = button.disabled = true;
+    const token = await quelle.schluesselWaehlen().catch(() => null);
+    if (token) return verbinden(token);
+    manager.disabled = button.disabled = false;
+    const problem = $(".problem", doc);
+    problem.textContent = "Kein Schlüssel ausgewählt. Du kannst ihn auch im Feld auswählen oder einfügen.";
+    problem.hidden = false;
+    feld.focus();
   });
 }
 
 insp.addEventListener("click", async (event) => {
   const button = event.target.closest("[data-github]");
   if (!button) return;
+  if (button.dataset.github === "merken") {
+    button.disabled = true;
+    try {
+      await quelle.schluesselMerken();
+      toast("Passwortmanager", `Bestätige die Rückfrage des Browsers oder prüfe, ob „${quelle.zugangsname}“ schon gespeichert ist.`, 10000);
+    } catch {
+      toast("Passwortmanager nicht erreichbar", "Dein Zugang im Reader bleibt erhalten. Prüfe, ob der Browser Passwörter speichern darf.", 10000);
+    } finally {
+      button.disabled = false;
+    }
+    return;
+  }
   if (button.dataset.github === "abmelden") {
     const o = await quelle.aenderungen();
     if (o.hochladen.length) {
       toast("Erst hochladen", `${o.hochladen.length === 1 ? "Eine Änderung ist" : `${o.hochladen.length} Änderungen sind`} noch nicht auf GitHub.`, 8000);
       return;
     }
-    if (!window.confirm("Den Zugangsschlüssel auf diesem Gerät löschen? Danach brauchst du hier einen neuen.")) return;
+    if (!window.confirm("Den Zugang aus diesem Reader entfernen? Ein Eintrag im Passwortmanager bleibt erhalten. Zum Öffnen brauchst du wieder einen gültigen Schlüssel.")) return;
     quelle.abmelden();
     location.reload();
   }

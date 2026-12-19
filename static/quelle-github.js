@@ -12,9 +12,13 @@
 // neue Änderung („neu ansetzen“, wie auf dem Laptop).
 //
 // Wann hochgeladen wird: fertige Eingaben (Feld verlassen, Seite in den Hintergrund) sofort; was
-// gerade geschrieben wird, ein paar Sekunden nach der letzten Eingabe, höchstens alle 20 Sekunden
-// und spätestens nach 45 Sekunden. GitHub erlaubt 80 schreibende Anfragen je Minute und 500 je
-// Stunde; der Reader bleibt deutlich darunter. Ohne Netz bleibt alles auf dem Gerät (localStorage)
+// gerade geschrieben wird, gut eine Sekunde nach der letzten Eingabe, höchstens alle 10 Sekunden
+// und spätestens nach 10 Sekunden. GitHub erlaubt 80 schreibende Anfragen je Minute und 500 je
+// Stunde; der Reader bleibt darunter (höchstens 6 je Minute beim Dauertippen, Grenze 400 je Stunde).
+// Nachgesehen wird, solange die Seite sichtbar ist, alle 3 Sekunden – mit einer einzigen Anfrage,
+// die GitHub mit „unverändert“ (304) beantwortet, wenn nichts neu ist; die zählt nicht gegen die
+// Grenzen. So erscheint, was auf dem Handy geschrieben wird, nach wenigen Sekunden auf dem
+// Chromebook (und umgekehrt), ohne die Seite neu zu laden. Ohne Netz bleibt alles auf dem Gerät (localStorage)
 // und geht hoch, sobald wieder Verbindung besteht. Auch ohne Netz lässt sich der Roman öffnen:
 // mit dem zuletzt geladenen Stand (zwischengespeichert im Browser).
 import { leseZkn3, materialListe, materialTitel } from "./zkn3.js";
@@ -32,13 +36,16 @@ const NICHT_ANWENDEN = new Set(["eingespielt", "verworfen", "konflikt"]);
 const CACHE = "roman-reader-1";
 const UA = navigator.userAgent;
 const GERAET = /\bCrOS\b/.test(UA) ? "Chromebook" : /iPad|Tablet/.test(UA) ? "Tablet" : /Android|iPhone|Mobile/.test(UA) ? "Handy" : "Browser";
+const ZUGANGSNAME = `Roman-Reader (${GERAET})`;
+// Bei Autofill kann auch ein anderes Passwort für dieselbe Domain angeboten werden.
+const istSchluessel = (wert) => /^(github_pat_|ghp_)\S+$/.test(wert);
 export const SCHLUESSEL_ANLEGEN = "https://github.com/settings/personal-access-tokens/new"
   + "?name=Roman-Reader&description=Lesen+und+Bearbeiten+des+Romans+im+Reader&expires_in=366&contents=write";
 
 // Wann hochgeladen wird (Millisekunden)
-const RUHE = 4000; // so lange nach der letzten Eingabe geht eine laufende Eingabe hoch …
-const LAENGSTENS = 45000; // … spätestens aber so lange nach ihrem Beginn
-const ABSTAND = 20000; // laufende Eingaben höchstens so oft
+const RUHE = 1500; // so lange nach der letzten Eingabe geht eine laufende Eingabe hoch …
+const LAENGSTENS = 10000; // … spätestens aber so lange nach ihrem Beginn
+const ABSTAND = 10000; // laufende Eingaben höchstens so oft
 const GRENZE_MINUTE = 50; // GitHub: höchstens 80 schreibende Anfragen je Minute …
 const GRENZE_STUNDE = 400; // … und 500 je Stunde
 const AUFRAEUMEN_ABSTAND = 20 * 60000; // Erledigtes aus dem Zweig räumen, höchstens so oft
@@ -529,12 +536,25 @@ export function githubQuelle({ apiBase, test = false }) {
     return s.geladen;
   }
 
-  /** Hat sich auf GitHub etwas getan? (neuer Stand vom Laptop, Änderungen von einem anderen Gerät) */
+  /**
+   * Hat sich auf GitHub etwas getan? (neuer Stand vom Laptop, Änderungen von einem anderen Gerät)
+   * Eine Anfrage zeigt, wo beide Zweige stehen. Ist nichts neu, antwortet GitHub mit 304 (der
+   * Browser fragt mit der Kennung der letzten Antwort nach) – das zählt nicht gegen die Grenzen.
+   * Nur wenn sich ein Zweig bewegt hat, wird mehr geladen.
+   */
   async function nachsehen() {
     if (s.zugangFehler) throw s.zugangFehler;
-    const kopf = await ladeKopf();
-    if (kopf.sha !== s.kopf?.sha && !s.bekannteKoepfe.has(kopf.sha)) await ladeStand(kopf);
-    if (setzeSchlange(await holeSchlange())) s.fremd += 1;
+    const zweige = await gh(`/repos/${repo()}/branches?per_page=100`);
+    const kopfVon = (name) => (Array.isArray(zweige) ? zweige.find((b) => b.name === name)?.commit?.sha : null) || null;
+    const haupt = kopfVon(s.zugang.zweig || "main");
+    if (!haupt || (haupt !== s.kopf?.sha && !s.bekannteKoepfe.has(haupt))) {
+      const kopf = await ladeKopf();
+      if (kopf.sha !== s.kopf?.sha && !s.bekannteKoepfe.has(kopf.sha)) await ladeStand(kopf);
+    }
+    const unterwegs = kopfVon(ZWEIG);
+    if (unterwegs ? unterwegs !== s.schlange.kopf || s.schlange.fehlt : !s.schlange.fehlt) {
+      if (setzeSchlange(await holeSchlange())) s.fremd += 1;
+    }
     const warOhne = s.offline;
     s.offline = false;
     s.ohneNetz = false;
@@ -944,7 +964,10 @@ export function githubQuelle({ apiBase, test = false }) {
     modus: "github",
     schluesselLink: SCHLUESSEL_ANLEGEN,
     geraet: GERAET,
-    pause: { sichtbar: 45000, offline: 20000, versteckt: 300000 },
+    zugangsname: ZUGANGSNAME,
+    passwortmanager: window.top === window && typeof window.PasswordCredential === "function"
+      && typeof navigator.credentials?.store === "function" && typeof navigator.credentials?.get === "function",
+    pause: { sichtbar: 3000, offline: 10000, versteckt: 300000 },
     texte: {
       offline: ["Keine Verbindung zu GitHub", "Du kannst weiterschreiben: Alles bleibt auf diesem Gerät und geht hoch, sobald wieder Verbindung besteht."],
       wieder: "Verbindung zu GitHub wieder da.",
@@ -970,9 +993,20 @@ export function githubQuelle({ apiBase, test = false }) {
       return true;
     },
 
+    // Nur auf ausdrücklichen Wunsch. Der Browser verrät nicht, ob die Speicherung bestätigt wurde.
+    async schluesselMerken() {
+      await navigator.credentials.store(new PasswordCredential({ id: ZUGANGSNAME, password: s.zugang.token }));
+    },
+
+    async schluesselWaehlen() {
+      const eintrag = await navigator.credentials.get({ password: true, mediation: "required" });
+      return eintrag && istSchluessel(eintrag.password) ? eintrag.password : null;
+    },
+
     async verbinden(token, wunsch = "") {
       const key = String(token || "").trim();
       if (!key) return { ok: false, meldung: "Bitte den Schlüssel einfügen." };
+      if (!istSchluessel(key)) return { ok: false, meldung: "Hier gehört der GitHub-Zugangsschlüssel hinein. Bitte kein persönliches Passwort eingeben." };
       s.zugang = { token: key, repo: "", zweig: "main" };
       try {
         await gh("/user");
@@ -999,7 +1033,10 @@ export function githubQuelle({ apiBase, test = false }) {
         }
         const info = await gh(`/repos/${kandidaten[0]}`);
         s.zugang = { token: key, repo: info.full_name, zweig: info.default_branch || "main" };
-        store.set("zugang", s.zugang);
+        if (!store.set("zugang", s.zugang)) {
+          s.zugang = null;
+          return { ok: false, meldung: "Der Browser kann den Zugang nicht speichern. Bitte Websitedaten zulassen und den freien Speicher prüfen." };
+        }
         return { ok: true, repo: info.full_name };
       } catch (err) {
         s.zugang = null;

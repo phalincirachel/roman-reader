@@ -83,7 +83,7 @@ a{color:var(--accent)}
 .verlauf-knoepfe .btn.symbol{min-width:1.85rem;padding:.25rem .3rem}
 .nur-handy{display:none!important}
 #inhalt-knopf .kurz{display:none}
-::highlight(rueckgaengig){background-color:var(--mark-bg)}
+::highlight(rueckgaengig),::highlight(anderswo){background-color:var(--mark-bg)}
 .legend{width:100%;display:flex;flex-wrap:wrap;gap:.3rem .8rem;font-size:.78rem;color:var(--muted)}
 
 /* Inhalt */
@@ -279,8 +279,8 @@ body[data-einrichten="1"] .wrap{margin-left:auto!important}
 .einrichten label{display:flex;gap:.5rem;align-items:center;flex:1 1 100%;font-size:.88rem;color:var(--muted)}
 .einrichten .problem{color:var(--del-ink);font-weight:600}
 .einrichten .hint{color:var(--muted);font-size:.82rem}
-.verdeckt{-webkit-text-security:disc}
-.insp .abmelden{margin-top:1rem;border-top:1px solid var(--line);padding-top:.6rem}
+.einrichten summary{cursor:pointer;color:var(--accent);padding:.5rem 0}
+.insp .zugang{margin-top:1rem;border-top:1px solid var(--line);padding-top:.6rem}
 
 @media (max-width:760px){
   .bar h1{white-space:normal}

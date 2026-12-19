@@ -7,7 +7,7 @@
 // Anfragen an GitHub (api.github.com) und alles außerhalb der Seite fasst er nicht an.
 // Veröffentlicht wird diese Datei neben index.html (reader/veroeffentlichen.py).
 
-const CACHE = "roman-app-03d9ba62ae4257fb7793"; // veroeffentlichen.py setzt hier die Prüfsumme der Programmfassung ein
+const CACHE = "roman-app-6174e26bf64c3669fa10"; // veroeffentlichen.py setzt hier die Prüfsumme der Programmfassung ein
 // Alles, was die Seite braucht – gleich beim ersten Besuch abgelegt (veroeffentlichen.py prüft,
 // dass hier jede Datei aus static/ steht)
 const DATEIEN = [
