@@ -280,6 +280,15 @@ body[data-einrichten="1"] .wrap{margin-left:auto!important}
 .einrichten .problem{color:var(--del-ink);font-weight:600}
 .einrichten .hint{color:var(--muted);font-size:.82rem}
 .einrichten summary{cursor:pointer;color:var(--accent);padding:.5rem 0}
+.zugangswege{display:flex;align-items:center;flex-wrap:wrap;gap:.5rem}
+.zugangswege details[open]{flex-basis:100%}
+.einrichten .zugangswege{width:100%}
+.einrichten .zugangswege+p{margin-bottom:0}
+.einrichten.dateidialog{margin:auto;padding:1.4rem;width:min(30rem,94vw);max-height:90vh;background:var(--surface);color:var(--ink);border:1px solid var(--line);border-radius:12px;box-shadow:var(--shadow);overflow-wrap:anywhere}
+.dateidialog::backdrop{background:rgba(0,0,0,.4)}
+.dateidialog label{display:grid;min-width:0;gap:.25rem;margin-bottom:.5rem}
+.dateidialog input{width:100%}
+.dateidialog .problem{margin:0;flex-basis:100%}
 .insp .zugang{margin-top:1rem;border-top:1px solid var(--line);padding-top:.6rem}
 
 @media (max-width:760px){

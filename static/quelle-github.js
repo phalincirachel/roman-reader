@@ -22,6 +22,7 @@
 // und geht hoch, sobald wieder Verbindung besteht. Auch ohne Netz lässt sich der Roman öffnen:
 // mit dem zuletzt geladenen Stand (zwischengespeichert im Browser).
 import { leseZkn3, materialListe, materialTitel } from "./zkn3.js";
+import { entschluesseln, verschluesseln } from "./zugangsdatei.js";
 import {
   FELDER, Konflikt, applyChange, applyList, cleanNachher, eintragText, feldVon, locateIn, parseEintrag, parseQueue,
   queueEntry, queueText,
@@ -991,6 +992,16 @@ export function githubQuelle({ apiBase, test = false }) {
         speichereLokal();
       }
       return true;
+    },
+
+    async zugangsdatei(passwort) {
+      return verschluesseln(s.zugang.token, passwort);
+    },
+
+    async ausZugangsdatei(datei, passwort) {
+      const token = await entschluesseln(datei, passwort);
+      if (!istSchluessel(token)) throw new Error("Kein GitHub-Schlüssel");
+      return token;
     },
 
     // Nur auf ausdrücklichen Wunsch. Der Browser verrät nicht, ob die Speicherung bestätigt wurde.

@@ -7,14 +7,14 @@
 // Anfragen an GitHub (api.github.com) und alles außerhalb der Seite fasst er nicht an.
 // Veröffentlicht wird diese Datei neben index.html (reader/veroeffentlichen.py).
 
-const CACHE = "roman-app-6174e26bf64c3669fa10"; // veroeffentlichen.py setzt hier die Prüfsumme der Programmfassung ein
+const CACHE = "roman-app-0c9c2c8788de069bcb3a"; // veroeffentlichen.py setzt hier die Prüfsumme der Programmfassung ein
 // Alles, was die Seite braucht – gleich beim ersten Besuch abgelegt (veroeffentlichen.py prüft,
 // dass hier jede Datei aus static/ steht)
 const DATEIEN = [
   "./", "static/reader.css", "static/start.js", "static/reader.js", "static/daten.js", "static/quelle-github.js", "static/quelle-lokal.js",
   "static/zkn3.js", "static/aenderung.js", "static/pytext.js", "static/textsatz.js", "static/format.js", "static/export.js",
   "static/verlauf.js", "static/markdown.js", "static/vendor/marked.esm.js", "static/icon.svg", "static/icon-192.png", "static/icon-512.png",
-  "static/icon-180.png", "static/icon-maskable-512.png", "static/manifest.webmanifest", "static/roman.ico",
+  "static/icon-180.png", "static/icon-maskable-512.png", "static/manifest.webmanifest", "static/roman.ico", "static/zugangsdatei.js",
 ];
 
 self.addEventListener("install", (event) => {

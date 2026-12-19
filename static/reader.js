@@ -2167,6 +2167,8 @@ async function openStatus() {
     if (grundlage || oben) parts.push(`<p class="hint">${escapeHtml(grundlage + oben)}</p>`);
     if (o.ohneNetz) parts.push('<p class="hint">Ohne Verbindung geöffnet: Angezeigt wird der Stand, der zuletzt auf dieses Gerät geladen wurde.</p>');
     parts.push('<h4 class="zugang">Zugang</h4>');
+    parts.push('<p><button class="btn" type="button" data-github="datei">Zugangsdatei erstellen</button></p>'
+      + '<p class="hint">Mit der Datei und deinem Passwort kannst du den Reader auch nach dem Löschen der Websitedaten wieder öffnen.</p>');
     if (quelle.passwortmanager) {
       parts.push('<p><button class="btn" type="button" data-github="merken">Schlüssel im Passwortmanager speichern</button></p>'
         + '<p class="hint">So kannst du den Zugang nach dem Löschen der Websitedaten wiederherstellen. Je nach Einstellung synchronisiert dein Passwortmanager den Schlüssel mit deinen anderen Geräten.</p>');
@@ -3183,8 +3185,8 @@ function exportOeffnen() {
       : '<p class="hint">Ohne Internet bleiben deine Änderungen auf diesem Gerät und gehen später von selbst auf GitHub. Die Datei ist die Sicherheit für den Notfall – der Reader auf dem Laptop kann sie unter „Export“ einlesen.</p>'), "export");
 }
 
-function herunterladen(text, name) {
-  const url = URL.createObjectURL(new Blob([text], { type: "text/html;charset=utf-8" }));
+function herunterladen(inhalt, name) {
+  const url = URL.createObjectURL(inhalt instanceof Blob ? inhalt : new Blob([inhalt], { type: "text/html;charset=utf-8" }));
   const a = Object.assign(document.createElement("a"), { href: url, download: name });
   document.body.append(a);
   a.click();
@@ -3236,6 +3238,77 @@ insp.addEventListener("change", (event) => {
 
 // ------------------------------------------------------------------ Unterwegs: Zugang einrichten, Stand auf GitHub
 
+// Separates Formular, damit das Dateipasswort nie als GitHub-Schlüssel übermittelt wird.
+function zugangsDialog({ oeffnen, weiter } = {}) {
+  const dialog = document.createElement("dialog");
+  dialog.className = "einrichten dateidialog";
+  dialog.setAttribute("aria-labelledby", "dateititel");
+  dialog.innerHTML = `<h2 id="dateititel">${oeffnen ? "Mit Datei und Passwort öffnen" : "Zugangsdatei erstellen"}</h2>
+    <p>${oeffnen ? "Wähle deine .romanzugang-Datei und gib das Passwort für diese Datei ein."
+      : "Wähle ein eigenes Passwort mit mindestens 12 Zeichen, am besten mehrere zufällige Wörter. Es schützt deinen GitHub-Schlüssel in der Datei."}</p>
+    <form method="post" autocomplete="off">
+      ${oeffnen ? '<label>Zugangsdatei<input type="file" id="zugangsdatei" required></label>' : ""}
+      <label>${oeffnen ? "Dateipasswort" : "Neues Dateipasswort"}
+        <input type="password" id="dateipasswort" autocomplete="${oeffnen ? "off" : "new-password"}" required>
+      </label>
+      ${oeffnen ? "" : '<label>Passwort wiederholen<input type="password" id="wiederholung" autocomplete="new-password" required></label>'}
+      <p class="problem" role="alert" hidden></p>
+      <button class="btn primary" type="submit">${oeffnen ? "Roman öffnen" : "Datei herunterladen"}</button>
+      <button class="btn" type="button">${weiter ? "Weiter zum Roman" : "Abbrechen"}</button>
+    </form>
+    <p class="hint">${oeffnen ? "Der Reader entschlüsselt die Datei auf diesem Gerät. Nur der Zugangsschlüssel geht an GitHub."
+      : "Bewahre die Datei getrennt vom Passwort auf. Sie enthält keine Texte. Ein vergessenes Dateipasswort lässt sich nicht zurücksetzen."}</p>`;
+  document.body.append(dialog);
+  const form = $("form", dialog);
+  const passwort = $("#dateipasswort", dialog);
+  const ok = $("button[type=submit]", form);
+  const schliessen = $("button[type=button]", form);
+  const problem = $(".problem", form);
+  function fehler(text) {
+    problem.textContent = text;
+    problem.hidden = false;
+  }
+  schliessen.onclick = () => dialog.close();
+  dialog.onclose = () => {
+    form.reset();
+    dialog.remove();
+    weiter?.();
+  };
+  form.onsubmit = async (event) => {
+    event.preventDefault();
+    if (ok.disabled) return;
+    if (!oeffnen) {
+      if (passwort.value.trim().length < 12) return fehler("Bitte mindestens 12 Zeichen wählen.");
+      if (passwort.value !== $("#wiederholung", form).value) return fehler("Die Passwörter stimmen nicht überein.");
+    }
+    ok.disabled = true;
+    problem.hidden = true;
+    try {
+      if (oeffnen) {
+        const token = await quelle.ausZugangsdatei($("#zugangsdatei", form).files[0], passwort.value);
+        if (!dialog.open) return;
+        dialog.close();
+        oeffnen(token);
+      } else {
+        const datei = await quelle.zugangsdatei(passwort.value);
+        if (!dialog.open) return;
+        herunterladen(datei, "Roman.romanzugang");
+        form.reset();
+        form.replaceChildren(schliessen);
+        $("p", dialog).textContent = "Prüfe, ob „Roman.romanzugang“ in deinen Downloads liegt. Zum Wiederöffnen wähle „Mit Datei und Passwort öffnen“.";
+        if (!weiter) schliessen.textContent = "Fertig";
+        schliessen.focus();
+      }
+    } catch {
+      fehler(oeffnen ? "Die Datei ließ sich nicht öffnen. Prüfe die Datei und das Dateipasswort."
+        : "Die Zugangsdatei ließ sich nicht erstellen. Dein Zugang im Reader bleibt erhalten.");
+    } finally {
+      ok.disabled = false;
+    }
+  };
+  dialog.showModal();
+}
+
 function zeigeEinrichtung(meldung = "", { auswahl = [], frageRepo = false, schluessel = "" } = {}) {
   clearTimeout(pollTimer);
   closeInsp();
@@ -3248,51 +3321,63 @@ function zeigeEinrichtung(meldung = "", { auswahl = [], frageRepo = false, schlu
     : frageRepo ? '<label>Repository <input type="text" id="repo" placeholder="name/repository" autocomplete="off" spellcheck="false"></label>' : "";
   doc.innerHTML = `<div class="einrichten">
     <h2>Den Roman hier öffnen</h2>
-    <p>Dein Roman liegt privat bei GitHub. Wenn du die Websitedaten gelöscht hast, kannst du denselben gültigen Schlüssel wieder verwenden.</p>
-    ${quelle.passwortmanager && !frageRepo ? '<button class="btn primary" type="button" id="passwortmanager">Mit Passwortmanager öffnen</button>' : ""}
+    ${frageRepo ? "" : `<div class="zugangswege">
+      <button class="btn" type="button" id="datei-oeffnen">Mit Datei und Passwort öffnen</button>
+      ${quelle.passwortmanager ? '<button class="btn" type="button" id="passwortmanager">Mit Passwortmanager öffnen</button>'
+        : '<details><summary>Passwortmanager verwenden</summary><p class="hint">Dieser Browser lässt den Reader den Passwortmanager nicht direkt öffnen. Tippe ins Schlüsselfeld und wähle den gespeicherten Eintrag für diese Website. Du kannst den Schlüssel auch aus deinem Passwortmanager kopieren.</p></details>'}
+    </div>
+    <p>Keine Zugangsdatei und kein gespeicherter Schlüssel? <a href="${escapeHtml(quelle.schluesselLink)}" target="_blank" rel="noopener noreferrer">Schlüssel bei GitHub anlegen</a></p>`}
+    <details>
+      <summary>So richtest du den Zugang ein</summary>
+      <ol>
+        <li>Wähle bei GitHub unter <b>Repository access</b> zuerst <b>Only select repositories</b> und dann dein Roman-Repository.</li>
+        <li>Klicke unten auf <b>Generate token</b> und kopiere den Schlüssel in das Feld unten.</li>
+        <li>Wähle <b>Verbinden und sichern</b>. Lege ein Passwort für die Zugangsdatei fest und lade sie herunter.</li>
+      </ol>
+    </details>
     <form id="verbinden" method="post">
       <input type="text" name="username" autocomplete="username" value="${escapeHtml(quelle.zugangsname)}" hidden>
       <label for="schluessel">GitHub-Zugangsschlüssel</label>
       <input type="password" id="schluessel" name="password" autocomplete="current-password" placeholder="github_pat_…" required>
       ${repoFeld}
-      <button class="btn primary" type="submit">Verbinden</button>
+      <div class="zugangswege">
+        <button class="btn" type="submit">Verbinden</button>
+        <button class="btn primary" id="mit-sicherung" type="submit">Verbinden und sichern</button>
+      </div>
     </form>
     <p class="problem" role="alert"${meldung ? "" : " hidden"}>${escapeHtml(meldung)}</p>
-    <p class="hint">Wähle im Feld den gespeicherten Schlüssel aus oder füge ihn ein. Gib hier kein persönliches Passwort ein. Der Reader merkt sich den Zugang in diesem Browser.</p>
-    <details>
-      <summary>Schlüssel fehlt oder ist abgelaufen?</summary>
-      <ol>
-        <li><a href="${escapeHtml(quelle.schluesselLink)}" target="_blank" rel="noopener noreferrer">Schlüssel bei GitHub anlegen</a>. Name, Laufzeit und Berechtigung sind schon ausgefüllt.</li>
-        <li>Unter <b>Repository access</b> wählst du <b>Only select repositories</b> und dein Roman-Repository. Klicke unten auf <b>Generate token</b>.</li>
-        <li>Kopiere den Schlüssel, füge ihn oben ein und wähle <b>Verbinden</b>. Wenn dein Passwortmanager das Speichern anbietet, kannst du den Schlüssel dort für später aufheben.</li>
-      </ol>
-    </details>
+    <p class="hint">Der Reader merkt sich den Zugang in diesem Browser. „Verbinden und sichern“ speichert zusätzlich eine verschlüsselte Datei für die nächste Anmeldung.</p>
   </div>`;
   const form = $("#verbinden");
   const feld = $("#schluessel");
   const manager = $("#passwortmanager");
-  const button = $("button", form);
+  const knoepfe = $$("button", doc);
+  const sperren = (wert) => knoepfe.forEach((b) => { b.disabled = wert; });
   if (schluessel) feld.value = schluessel;
-  async function verbinden(token) {
-    if (manager) manager.disabled = true;
-    button.disabled = true;
-    button.textContent = "Verbinde …";
+  async function verbinden(token, mitDatei = false) {
+    sperren(true);
     const result = await quelle.verbinden(token, $("#repo")?.value || "");
     if (result.ok) {
-      location.reload();
+      if (mitDatei) {
+        feld.value = "";
+        zugangsDialog({ weiter: () => location.reload() });
+      } else location.reload();
       return;
     }
     zeigeEinrichtung(result.meldung, { ...result, schluessel: result.frageRepo ? token : "" });
   }
+  $("#datei-oeffnen")?.addEventListener("click", () => zugangsDialog({ oeffnen: verbinden }));
   form.addEventListener("submit", (event) => {
     event.preventDefault();
-    if (!button.disabled) verbinden(feld.value);
+    if (event.submitter?.disabled) return;
+    if (event.submitter) event.submitter.textContent = "Verbinde …";
+    verbinden(feld.value, event.submitter?.id === "mit-sicherung");
   });
   manager?.addEventListener("click", async () => {
-    manager.disabled = button.disabled = true;
+    sperren(true);
     const token = await quelle.schluesselWaehlen().catch(() => null);
     if (token) return verbinden(token);
-    manager.disabled = button.disabled = false;
+    sperren(false);
     const problem = $(".problem", doc);
     problem.textContent = "Kein Schlüssel ausgewählt. Du kannst ihn auch im Feld auswählen oder einfügen.";
     problem.hidden = false;
@@ -3303,6 +3388,10 @@ function zeigeEinrichtung(meldung = "", { auswahl = [], frageRepo = false, schlu
 insp.addEventListener("click", async (event) => {
   const button = event.target.closest("[data-github]");
   if (!button) return;
+  if (button.dataset.github === "datei") {
+    zugangsDialog();
+    return;
+  }
   if (button.dataset.github === "merken") {
     button.disabled = true;
     try {
@@ -3321,7 +3410,7 @@ insp.addEventListener("click", async (event) => {
       toast("Erst hochladen", `${o.hochladen.length === 1 ? "Eine Änderung ist" : `${o.hochladen.length} Änderungen sind`} noch nicht auf GitHub.`, 8000);
       return;
     }
-    if (!window.confirm("Den Zugang aus diesem Reader entfernen? Ein Eintrag im Passwortmanager bleibt erhalten. Zum Öffnen brauchst du wieder einen gültigen Schlüssel.")) return;
+    if (!window.confirm("Den Zugang aus diesem Reader entfernen? Zugangsdateien und Einträge im Passwortmanager bleiben erhalten.")) return;
     quelle.abmelden();
     location.reload();
   }
@@ -3425,6 +3514,7 @@ function wireUi() {
 
   document.addEventListener("keydown", (event) => {
     const target = event.target;
+    if (target.closest?.(".dateidialog")) return;
     const taste = (event.key || "").toLowerCase();
     // Strg+Z / Strg+Y auch außerhalb der Felder (in einem Feld fängt der Reader sie schon ab)
     if (!event.defaultPrevented && (event.ctrlKey || event.metaKey) && !event.altKey && (taste === "z" || taste === "y")
