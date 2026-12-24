@@ -146,6 +146,13 @@ body.inhalt-offen .inhalt{transform:none;visibility:visible}
 .toc-jahr.trenner{border-top:1px dashed var(--line);padding-top:.4rem;margin-top:.6rem}
 .toc-jahr .nptitle{font-weight:600;padding:.15rem .9rem;color:var(--muted);letter-spacing:.04em}
 .toc-jahr ol{list-style:none;margin:0;padding:0}
+.toc-jahr button{background:none;border:0;text-align:left}
+.toc-jahr .nptitle{width:100%;display:flex;align-items:center;gap:.45rem}
+.nptitle::before{content:"▾";width:.7rem}
+.nptitle[aria-expanded=false]::before{content:"▸"}
+.toc-jahr .griff{cursor:grab;color:var(--muted);padding:0 .2rem;margin-left:-1rem;line-height:1.45}
+.toc-jahr .griff[aria-pressed=true],.toc-jahr .griff:hover{background:var(--accent);color:var(--accent-ink);border-radius:3px}
+@media(pointer:coarse){.toc-jahr .griff{padding:.35rem .5rem}}
 .toc-jahr li{display:flex;gap:.4rem;align-items:baseline;padding:0 .9rem 0 1.4rem}
 .toc-jahr li:hover{background:var(--surface-2)}
 .toc-e{color:var(--ink);text-decoration:none;flex:1;min-width:0;padding:.08rem 0}

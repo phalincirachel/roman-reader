@@ -129,7 +129,7 @@ function inhaltWischen() {
     if (event.defaultPrevented || wideScreen() || event.touches.length !== 1 || !state.book || hatAuswahl()
         || !insp.hidden || !$("#menu").hidden
         || !target.closest?.("#doc, #inhalt")
-        || target.closest("button, input, textarea, select, summary, [role=button]")
+        || target.closest("button:not(.nptitle), input, textarea, select, summary, [role=button]")
         || target.closest("#doc a")
         || document.activeElement?.isContentEditable
         || document.activeElement?.matches("input, textarea, select")) return;
@@ -275,6 +275,85 @@ async function loadMaterial() {
 
 // ------------------------------------------------------------------ Inhaltsverzeichnis (klappt von links aus)
 
+const tocPrefs = store.get("inhaltsleiste", {});
+let movingRow = null;
+
+function selectRow(row) {
+  movingRow?.querySelector(".griff").setAttribute("aria-pressed", "false");
+  movingRow = row;
+  row?.querySelector(".griff").setAttribute("aria-pressed", "true");
+}
+
+function moveRow(target) {
+  const row = movingRow;
+  selectRow(null);
+  if (!row || row === target || row.parentNode !== target.parentNode) return;
+  const list = row.parentNode;
+  if (row.compareDocumentPosition(target) & Node.DOCUMENT_POSITION_FOLLOWING) target.after(row);
+  else target.before(row);
+  tocPrefs[list.dataset.key].order = Array.from(list.children, li => li.dataset.item);
+  store.set("inhaltsleiste", tocPrefs);
+  row.querySelector(".griff").focus({ preventScroll: true });
+}
+
+function prepareSection(section, key) {
+  const prefs = tocPrefs[key] ??= {};
+  const list = section.querySelector("ol");
+  list.dataset.key = key;
+  const title = section.querySelector(".nptitle");
+  const toggle = document.createElement("button");
+  toggle.className = "nptitle";
+  toggle.textContent = title.textContent || "Kapitel";
+  title.replaceWith(toggle);
+  function fold(closed) {
+    list.hidden = closed;
+    toggle.setAttribute("aria-expanded", String(!closed));
+  }
+  fold(!!prefs.closed);
+  toggle.onclick = () => {
+    selectRow(null);
+    fold(!list.hidden);
+    prefs.closed = list.hidden;
+    store.set("inhaltsleiste", tocPrefs);
+  };
+  const rows = [...list.children];
+  const counts = new Map();
+  for (const row of rows) {
+    const link = row.querySelector("a");
+    const n = counts.get(link.hash) || 0;
+    counts.set(link.hash, n + 1);
+    row.dataset.item = JSON.stringify([link.hash, n]);
+    if (rows.length < 2) continue;
+    const grip = document.createElement("button");
+    grip.className = "griff";
+    grip.textContent = "⠿";
+    grip.title = "Ziehen oder hier und dann auf den Griff am Zielplatz tippen";
+    grip.setAttribute("aria-label", link.textContent + " verschieben");
+    grip.setAttribute("aria-pressed", "false");
+    grip.draggable = true;
+    grip.onclick = () => movingRow?.parentNode === list ? moveRow(row) : selectRow(row);
+    grip.ondragstart = event => {
+      selectRow(row);
+      event.dataTransfer.setData("application/x-reader-row", row.dataset.item);
+      event.dataTransfer.effectAllowed = "move";
+    };
+    grip.ondragend = () => selectRow(null);
+    row.ondragover = event => {
+      if (movingRow?.parentNode === list) event.preventDefault();
+    };
+    row.ondrop = event => {
+      event.preventDefault();
+      moveRow(row);
+    };
+    row.prepend(grip);
+  }
+  if (prefs.order) {
+    const rank = new Map(prefs.order.map((item, i) => [item, i]));
+    const pos = row => rank.get(row.dataset.item) ?? rank.size;
+    list.append(...rows.sort((a, b) => pos(a) - pos(b)));
+  }
+}
+
 function buildToc() {
   const parts = [];
   for (const section of state.book.sections) {
@@ -284,7 +363,7 @@ function buildToc() {
       + `<div class="nptitle">${escapeHtml(section.name)}</div><ol>${items.map(tocItem).join("")}</ol></div>`);
   }
   if (state.book.extras?.length) {
-    const rank = ({ id }) => id === "1696" ? 0 : id === "2349" ? 2 : 1;
+    const rank = ({ id }) => id === "1696" ? 0 : id === "1694" ? 1 : id === "2349" ? 3 : 2;
     const extras = [...state.book.extras].sort((a, b) => rank(a) - rank(b));
     parts.push(`<div class="toc-jahr trenner"><div class="nptitle">Arbeitszettel</div><ol>${extras.map(({ id, title }) =>
       `<li><a class="toc-e" href="#zettel/${escapeHtml(id)}" data-extra="${escapeHtml(id)}">${escapeHtml(title || "Zettel " + id)}</a></li>`).join("")}</ol></div>`);
@@ -293,7 +372,15 @@ function buildToc() {
     parts.push(`<div class="toc-jahr trenner"><div class="nptitle">Material</div><ol>${state.material.map((m) =>
       `<li><a class="toc-e" href="#material/${escapeHtml(m.path)}" data-path="${escapeHtml(m.path)}">${escapeHtml(m.title)}</a></li>`).join("")}</ol></div>`);
   }
+  selectRow(null);
   tocEl.innerHTML = parts.join("");
+  const names = new Map();
+  for (const [i, section] of [...tocEl.children].entries()) {
+    const name = state.book.sections[i]?.name;
+    const n = names.get(name) || 0;
+    names.set(name, n + 1);
+    prepareSection(section, name == null ? section.querySelector(".nptitle").textContent : JSON.stringify([name, n]));
+  }
   if (state.view?.mode === "material") markCurrentMaterial(state.view.path);
   else if (state.view) markCurrent(state.view.id);
 }
@@ -303,6 +390,7 @@ function tocItem(entry) {
 }
 
 function scrollWithin(container, element) {
+  if (!element.getClientRects().length) return;
   const box = container.getBoundingClientRect();
   const rect = element.getBoundingClientRect();
   if (rect.top < box.top || rect.bottom > box.bottom) container.scrollTop += rect.top - box.top - container.clientHeight / 2;
@@ -964,7 +1052,7 @@ function updateTitle(entry, text) {
   const extras = state.book?.extras;
   if (extras) {
     const index = extras.findIndex((z) => z.id === entry.id);
-    if (["1696", "2349"].includes(entry.id) || /^\s*\(depot\)/i.test(text)) {
+    if (["1696", "1694", "2349"].includes(entry.id) || /^\s*\(depot\)/i.test(text)) {
       if (index >= 0) extras[index].title = text;
       else extras.push({ id: entry.id, title: text });
     } else if (index >= 0) extras.splice(index, 1);
