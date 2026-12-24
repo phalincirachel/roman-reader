@@ -15,7 +15,7 @@ import { LOKALER_RECHNER, waehleQuelle } from "./daten.js";
 import { applyChange, locate, normalizeNachher, titelZeile, zeilenAenderung } from "./aenderung.js";
 import { markdownSetzen, markdownLesen, markdownKlartext } from "./markdown.js";
 import { kindOf } from "./zkn3.js";
-import { FARBEN, OHNE_FARBE, domLesen, feldHtml, klartext, zerlege, zusammensetzen } from "./format.js";
+import { FARBEN, OHNE_FARBE, auswahlFormatieren, domLesen, feldHtml, klartext, zerlege, zusammensetzen } from "./format.js";
 import { exportHtml, exportName, leseExport } from "./export.js";
 import { Verlauf, anwenden, schrittVon, textDiff } from "./verlauf.js";
 
@@ -1605,7 +1605,7 @@ doc.addEventListener("beforeinput", (event) => {
     rueckgaengig(event.inputType === "historyUndo");
     return;
   }
-  schrittBeginnen(ed, event.inputType || "");
+  if (!formatiertGerade) schrittBeginnen(ed, event.inputType || "");
 });
 
 doc.addEventListener("input", (event) => {
@@ -1861,11 +1861,17 @@ function planeSpeichern(ed) {
   if (ed) eingabe(ed);
 }
 
+let formatiertGerade = false;
 function formatieren(befehl, wert) {
   const ed = document.activeElement?.closest?.(".ed");
   if (!ed || feldVonEd(ed) !== "content") return;
   schrittBeginnen(ed, "formatieren"); // Formatieren ist ein eigener Schritt (Rückgängig)
-  document.execCommand(befehl, false, wert ?? null);
+  formatiertGerade = true;
+  try {
+    auswahlFormatieren(ed, befehl, wert);
+  } finally {
+    formatiertGerade = false;
+  }
   ensureEnde(ed);
   schrittBeginnen(ed, "formatieren");
   planeSpeichern(ed); // nicht jeder Browser meldet Formatierungen als Eingabe

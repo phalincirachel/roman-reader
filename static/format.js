@@ -12,6 +12,63 @@
 // des Browser-Textes (domLesen) braucht nur childNodes, nodeType, nodeValue, tagName, getAttribute, style.
 import { escapeHtml, escapeRegExp } from "./textsatz.js";
 
+// Firefox erlaubt mehrere getrennte Markierungen. Formatieren kann Textknoten
+// teilen oder zusammenführen, daher die Grenzen als Zeichenpositionen merken.
+export function auswahlFormatieren(ed, befehl, wert) {
+  const sel = window.getSelection();
+  const anwenden = () => document.execCommand(befehl, false, wert ?? null);
+  if (sel.rangeCount < 2) return anwenden();
+  const stellen = [];
+  const vor = document.createRange();
+  vor.selectNodeContents(ed);
+  for (let i = 0; i < sel.rangeCount; i++) {
+    const r = sel.getRangeAt(i);
+    if (!ed.contains(r.commonAncestorContainer) || r.collapsed) continue;
+    vor.setEnd(r.startContainer, r.startOffset);
+    const start = vor.toString().length;
+    const end = start + r.toString().length;
+    if (end > start) stellen.push({ start, end });
+  }
+  if (!stellen.length) return;
+  function bereich({ start, end }) {
+    const r = document.createRange();
+    const walker = document.createTreeWalker(ed, NodeFilter.SHOW_TEXT);
+    let pos = 0;
+    for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+      const bis = pos + node.length;
+      if (pos <= start && start < bis) r.setStart(node, start - pos);
+      if (end <= bis) {
+        r.setEnd(node, end - pos);
+        return r;
+      }
+      pos = bis;
+    }
+    return null;
+  }
+  function waehlen(stelle) {
+    const r = bereich(stelle);
+    sel.removeAllRanges();
+    if (r) sel.addRange(r);
+    return !!r;
+  }
+  // Bei gemischter Auswahl das Format überall setzen. Nur wenn schon alle
+  // Stellen formatiert sind, schaltet ein weiterer Klick es wieder aus.
+  const schalter = ["bold", "italic", "underline", "strikeThrough"].includes(befehl);
+  const aktiv = stellen.map(stelle => schalter && waehlen(stelle) && document.queryCommandState(befehl));
+  const alleAktiv = aktiv.every(Boolean);
+  try {
+    for (let i = stellen.length - 1; i >= 0; i--) {
+      if ((!aktiv[i] || alleAktiv) && waehlen(stellen[i])) anwenden();
+    }
+  } finally {
+    sel.removeAllRanges();
+    for (const stelle of stellen) {
+      const r = bereich(stelle);
+      if (r) sel.addRange(r);
+    }
+  }
+}
+
 export const ARTEN = ["f", "k", "u", "d"]; // fett, kursiv, unterstrichen, durchgestrichen
 const HTML_TAG = { f: "b", k: "i", u: "u", d: "s" };
 const CODE_RE = /\[(\/?)(f|k|u|d)\]|\[color ([^[\]]*)\]|\[\/color\]/g;
