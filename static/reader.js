@@ -283,6 +283,12 @@ function buildToc() {
     parts.push(`<div class="toc-jahr${section.separator ? " trenner" : ""}${scenes ? "" : " ohne-szenen"}">`
       + `<div class="nptitle">${escapeHtml(section.name)}</div><ol>${items.map(tocItem).join("")}</ol></div>`);
   }
+  if (state.book.extras?.length) {
+    const rank = ({ id }) => id === "1696" ? 0 : id === "2349" ? 2 : 1;
+    const extras = [...state.book.extras].sort((a, b) => rank(a) - rank(b));
+    parts.push(`<div class="toc-jahr trenner"><div class="nptitle">Arbeitszettel</div><ol>${extras.map(({ id, title }) =>
+      `<li><a class="toc-e" href="#zettel/${escapeHtml(id)}" data-extra="${escapeHtml(id)}">${escapeHtml(title || "Zettel " + id)}</a></li>`).join("")}</ol></div>`);
+  }
   if (state.material.length) {
     parts.push(`<div class="toc-jahr trenner"><div class="nptitle">Material</div><ol>${state.material.map((m) =>
       `<li><a class="toc-e" href="#material/${escapeHtml(m.path)}" data-path="${escapeHtml(m.path)}">${escapeHtml(m.title)}</a></li>`).join("")}</ol></div>`);
@@ -304,7 +310,8 @@ function scrollWithin(container, element) {
 
 function markCurrent(id) {
   $$(".toc-e.aktuell", tocEl).forEach((a) => a.classList.remove("aktuell"));
-  const link = id ? tocEl.querySelector(`a.toc-e[data-id="${CSS.escape(String(id))}"]`) : null;
+  const attr = state.view?.mode === "zettel" ? "data-extra" : "data-id";
+  const link = id ? tocEl.querySelector(`a.toc-e[${attr}="${CSS.escape(String(id))}"]`) : null;
   if (link) {
     link.classList.add("aktuell");
     if (tocOpen()) scrollWithin(tocPanel, link);
@@ -954,7 +961,15 @@ function updateTitle(entry, text) {
     e.kind = kind;
   }
   state.wholeKey = null;
-  if (same.length) buildToc();
+  const extras = state.book?.extras;
+  if (extras) {
+    const index = extras.findIndex((z) => z.id === entry.id);
+    if (["1696", "2349"].includes(entry.id) || /^\s*\(depot\)/i.test(text)) {
+      if (index >= 0) extras[index].title = text;
+      else extras.push({ id: entry.id, title: text });
+    } else if (index >= 0) extras.splice(index, 1);
+  }
+  if (state.book) buildToc();
   if (String(state.view?.id) === entry.id) updatePlace(entry.pos ? entry : null, shownTitle(entry));
 }
 
@@ -2480,7 +2495,7 @@ async function showZettel(id, { restore = null } = {}) {
       miscWords: z.miscWords, edited: z.edited, pos: null, section: null, desktop: null, comment: "" };
     state.extra.set(entry.id, entry);
     updatePlace(null, shownTitle(entry));
-    markCurrent(null);
+    markCurrent(id);
     hitCounter = 0;
     doc.innerHTML = `<div class="kapitel" data-zettel="${escapeHtml(entry.id)}">${chapterHtml(entry, 1)}</div>`;
     bindeSitzungen();

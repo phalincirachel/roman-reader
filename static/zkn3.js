@@ -385,6 +385,8 @@ export class Buch {
       desktopName: DESKTOP_NAME,
       sections: this.sections.map(({ index, name, depth, separator, comment, entries: list }) => ({ index, name, depth, separator, comment, entries: list })),
       entries,
+      extras: this.zettels.map(({ id, title }) => ({ id, title: overlay[id]?.title ?? title }))
+        .filter(({ id, title }) => id === "1696" || id === "2349" || /^\s*\(depot\)/i.test(title)),
       totals: {
         entries: entries.length,
         words: entries.reduce((n, e) => n + e.words, 0),
