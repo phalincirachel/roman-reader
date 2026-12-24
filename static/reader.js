@@ -276,25 +276,118 @@ async function loadMaterial() {
 // ------------------------------------------------------------------ Inhaltsverzeichnis (klappt von links aus)
 
 const tocPrefs = store.get("inhaltsleiste", {});
-let movingRow = null;
+let drag = null;
 
-function selectRow(row) {
-  movingRow?.querySelector(".griff").setAttribute("aria-pressed", "false");
-  movingRow = row;
-  row?.querySelector(".griff").setAttribute("aria-pressed", "true");
+function startDrag() {
+  const d = drag;
+  const box = d.link.getBoundingClientRect();
+  d.ghost = document.createElement("div");
+  d.ghost.className = "toc-ghost";
+  d.ghost.textContent = d.link.textContent;
+  d.ghost.style.width = box.width + "px";
+  d.ghost.style.fontWeight = getComputedStyle(d.link).fontWeight;
+  d.dx = box.left - d.x;
+  d.dy = box.top - d.y;
+  d.line = document.createElement("div");
+  d.line.className = "toc-line";
+  document.body.append(d.ghost, d.line);
+  d.row.classList.add("toc-source");
+  if (d.link.hasPointerCapture(d.id) === false) d.link.setPointerCapture(d.id);
+  positionDrag();
 }
 
-function moveRow(target) {
-  const row = movingRow;
-  selectRow(null);
-  if (!row || row === target || row.parentNode !== target.parentNode) return;
-  const list = row.parentNode;
-  if (row.compareDocumentPosition(target) & Node.DOCUMENT_POSITION_FOLLOWING) target.after(row);
-  else target.before(row);
-  tocPrefs[list.dataset.key].order = Array.from(list.children, li => li.dataset.item);
-  store.set("inhaltsleiste", tocPrefs);
-  row.querySelector(".griff").focus({ preventScroll: true });
+function positionDrag() {
+  const d = drag;
+  d.ghost.style.transform = "translate(" + (d.x + d.dx + 12) + "px," + (d.y + d.dy + 10) + "px)";
+  const panel = tocPanel.getBoundingClientRect();
+  const box = d.list.getBoundingClientRect();
+  d.line.hidden = true;
+  if (d.x < panel.left || d.x > panel.right || d.y < panel.top || d.y > panel.bottom
+      || d.y < box.top - 6 || d.y > box.bottom + 6) return;
+  let y = box.top;
+  d.before = null;
+  for (const row of d.list.children) {
+    const rect = row.getBoundingClientRect();
+    if (!rect.height) continue;
+    if (d.y < rect.top + rect.height / 2) {
+      y = rect.top;
+      d.before = row;
+      break;
+    }
+    y = rect.bottom;
+  }
+  d.line.hidden = false;
+  Object.assign(d.line.style, { left: box.left + "px", width: box.width + "px", top: (y - 1) + "px" });
 }
+
+function scrollDrag() {
+  if (!drag?.ghost) return;
+  const panel = tocPanel.getBoundingClientRect();
+  const { x, y } = drag;
+  if (x >= panel.left && x <= panel.right && y >= panel.top && y <= panel.bottom) {
+    const delta = Math.min(0, y - panel.top - 36) + Math.max(0, y - panel.bottom + 36);
+    if (delta) {
+      tocPanel.scrollTop += delta / 4;
+      positionDrag();
+    }
+  }
+  drag.frame = requestAnimationFrame(scrollDrag);
+}
+
+function endDrag(commit = false) {
+  const d = drag;
+  if (!d) return;
+  drag = null;
+  clearTimeout(d.timer);
+  if (!d.ghost) return;
+  cancelAnimationFrame(d.frame);
+  if (commit && !d.line.hidden) {
+    d.list.insertBefore(d.row, d.before);
+    tocPrefs[d.list.dataset.key].order = Array.from(d.list.children, li => li.dataset.item);
+    store.set("inhaltsleiste", tocPrefs);
+  }
+  d.row.classList.remove("toc-source");
+  d.ghost.remove();
+  d.line.remove();
+  // Das Loslassen darf den Link nicht ?ffnen.
+  const block = event => { event.preventDefault(); event.stopImmediatePropagation(); };
+  tocEl.addEventListener("click", block, true);
+  setTimeout(() => tocEl.removeEventListener("click", block, true), 0);
+}
+
+tocEl.addEventListener("pointerdown", event => {
+  const link = event.target.closest("a.toc-e");
+  if (!link || event.button !== 0 || !event.isPrimary || drag || event.ctrlKey || event.metaKey) return;
+  const row = link.closest("li");
+  if (row.parentNode.childElementCount < 2) return;
+  drag = { link, row, list: row.parentNode, id: event.pointerId, x: event.clientX, y: event.clientY,
+    touch: event.pointerType === "touch" };
+  if (drag.touch) drag.timer = setTimeout(startDrag, 350);
+});
+tocEl.addEventListener("touchmove", event => {
+  if (drag?.ghost && event.cancelable) event.preventDefault();
+}, { passive: false });
+tocEl.addEventListener("contextmenu", event => {
+  if (drag?.touch) event.preventDefault();
+});
+window.addEventListener("pointermove", event => {
+  if (event.pointerId !== drag?.id) return;
+  if (!drag.ghost) {
+    if (Math.hypot(event.clientX - drag.x, event.clientY - drag.y) < 5) return;
+    if (drag.touch) return endDrag();
+    startDrag();
+  }
+  drag.x = event.clientX;
+  drag.y = event.clientY;
+  positionDrag();
+  if (!drag.frame) scrollDrag();
+});
+window.addEventListener("pointerup", event => {
+  if (event.pointerId === drag?.id) endDrag(true);
+});
+window.addEventListener("pointercancel", () => endDrag());
+window.addEventListener("blur", () => endDrag());
+window.addEventListener("keydown", event => { if (event.key === "Escape") endDrag(); });
 
 function prepareSection(section, key) {
   const prefs = tocPrefs[key] ??= {};
@@ -311,7 +404,7 @@ function prepareSection(section, key) {
   }
   fold(!!prefs.closed);
   toggle.onclick = () => {
-    selectRow(null);
+    endDrag();
     fold(!list.hidden);
     prefs.closed = list.hidden;
     store.set("inhaltsleiste", tocPrefs);
@@ -323,29 +416,7 @@ function prepareSection(section, key) {
     const n = counts.get(link.hash) || 0;
     counts.set(link.hash, n + 1);
     row.dataset.item = JSON.stringify([link.hash, n]);
-    if (rows.length < 2) continue;
-    const grip = document.createElement("button");
-    grip.className = "griff";
-    grip.textContent = "⠿";
-    grip.title = "Ziehen oder hier und dann auf den Griff am Zielplatz tippen";
-    grip.setAttribute("aria-label", link.textContent + " verschieben");
-    grip.setAttribute("aria-pressed", "false");
-    grip.draggable = true;
-    grip.onclick = () => movingRow?.parentNode === list ? moveRow(row) : selectRow(row);
-    grip.ondragstart = event => {
-      selectRow(row);
-      event.dataTransfer.setData("application/x-reader-row", row.dataset.item);
-      event.dataTransfer.effectAllowed = "move";
-    };
-    grip.ondragend = () => selectRow(null);
-    row.ondragover = event => {
-      if (movingRow?.parentNode === list) event.preventDefault();
-    };
-    row.ondrop = event => {
-      event.preventDefault();
-      moveRow(row);
-    };
-    row.prepend(grip);
+    link.draggable = false;
   }
   if (prefs.order) {
     const rank = new Map(prefs.order.map((item, i) => [item, i]));
@@ -372,7 +443,7 @@ function buildToc() {
     parts.push(`<div class="toc-jahr trenner"><div class="nptitle">Material</div><ol>${state.material.map((m) =>
       `<li><a class="toc-e" href="#material/${escapeHtml(m.path)}" data-path="${escapeHtml(m.path)}">${escapeHtml(m.title)}</a></li>`).join("")}</ol></div>`);
   }
-  selectRow(null);
+  endDrag();
   tocEl.innerHTML = parts.join("");
   const names = new Map();
   for (const [i, section] of [...tocEl.children].entries()) {

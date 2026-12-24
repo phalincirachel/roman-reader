@@ -150,9 +150,11 @@ body.inhalt-offen .inhalt{transform:none;visibility:visible}
 .toc-jahr .nptitle{width:100%;display:flex;align-items:center;gap:.45rem}
 .nptitle::before{content:"▾";width:.7rem}
 .nptitle[aria-expanded=false]::before{content:"▸"}
-.toc-jahr .griff{cursor:grab;color:var(--muted);padding:0 .2rem;margin-left:-1rem;line-height:1.45}
-.toc-jahr .griff[aria-pressed=true],.toc-jahr .griff:hover{background:var(--accent);color:var(--accent-ink);border-radius:3px}
-@media(pointer:coarse){.toc-jahr .griff{padding:.35rem .5rem}}
+.toc-e{user-select:none;-webkit-touch-callout:none}
+.toc-source{opacity:.35}
+.toc-ghost,.toc-line{position:fixed;pointer-events:none;z-index:1000}
+.toc-ghost{top:0;left:0;padding:.2rem .4rem;background:var(--surface);color:var(--ink);font-size:.8rem;line-height:1.45;box-shadow:0 2px 9px #0003;border-radius:4px;overflow-wrap:anywhere}
+.toc-line{height:2px;background:black;box-shadow:0 0 0 1px #fff9}
 .toc-jahr li{display:flex;gap:.4rem;align-items:baseline;padding:0 .9rem 0 1.4rem}
 .toc-jahr li:hover{background:var(--surface-2)}
 .toc-e{color:var(--ink);text-decoration:none;flex:1;min-width:0;padding:.08rem 0}
