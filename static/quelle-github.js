@@ -23,9 +23,10 @@
 // mit dem zuletzt geladenen Stand (zwischengespeichert im Browser).
 import { leseZkn3, materialListe, materialTitel } from "./zkn3.js";
 import { entschluesseln, verschluesseln } from "./zugangsdatei.js";
+import { Kopien } from "./kopien.js";
 import {
-  FELDER, Konflikt, applyChange, applyList, cleanNachher, eintragText, feldVon, locateIn, parseEintrag, parseQueue,
-  queueEntry, queueText,
+  FELDER, Konflikt, applyChange, applyList, cleanNachher, eintragText, feldVon, parseEintrag, parseQueue,
+  queueEntry, queueText, stelle,
 } from "./aenderung.js";
 
 const ZWEIG = "unterwegs";
@@ -170,7 +171,7 @@ export function githubQuelle({ apiBase, test = false }) {
     materialSha: new Map(), // Pfad -> Git-Prüfsumme dieses Textes
     schlange: leereSchlange(), // der Zweig „unterwegs“
     eigene: new Set(), // Kennungen, die dieses Fenster hochgeladen hat
-    lokal: store.get("lokal", []), // Bearbeitungen, die noch nicht auf GitHub sind
+    lokal: [], // Bearbeitungen, die noch nicht auf GitHub sind
     versiegelt: new Map(store.get("versiegelt", [])), // Eingaben (Sitzungen), deren Änderung feststeht
     zuletztOben: store.get("zuletztOben", null), // wann dieses Gerät zuletzt etwas hochgeladen hat
     schreibzeiten: store.get("schreibzeiten", []), // Zeitpunkte schreibender Anfragen (GitHub-Grenzen)
@@ -195,8 +196,13 @@ export function githubQuelle({ apiBase, test = false }) {
   let letzteNr = store.get("nr", 0);
 
   const repo = () => s.zugang.repo;
+  const kopien = new Kopien(`${prefix}lokal`); // s.lokal auf dem Gerät: übersteht Neuladen, Absturz und leeren Akku
   const speichereLokal = () => {
-    if (!store.set("lokal", s.lokal)) s.fehler = "Der Browser lässt nichts mehr speichern – bitte bald hochladen.";
+    const da = new Set(s.lokal.map((e) => e.id));
+    for (const id of kopien.eintraege) if (!da.has(id)) kopien.loeschen(id);
+    let voll = false;
+    for (const e of s.lokal) if (!kopien.merken(e.id, e)) voll = true;
+    if (voll) s.fehler = "Der Browser lässt nichts mehr speichern – bitte bald hochladen.";
   };
 
   /** Kennung einer neuen Änderung: Datum und Uhrzeit auf die Millisekunde – so sortiert der Laptop richtig. */
@@ -215,6 +221,21 @@ export function githubQuelle({ apiBase, test = false }) {
     const grenze = Date.now() - VERSIEGELT_TAGE * 86400000;
     for (const [key, t] of s.versiegelt) if (t < grenze) s.versiegelt.delete(key);
     store.set("versiegelt", [...s.versiegelt].slice(-500));
+  }
+
+  /** Bearbeitungen geschlossener Fenster (Seite zu, Akku leer) gelten als fertig und gehen von hier aus hoch. */
+  async function nimmVerwaiste() {
+    if (!kopien.fremde) return false;
+    const neu = (await kopien.verwaiste()).filter((k) => k.wert?.id && !s.lokal.some((e) => e.id === k.key));
+    for (const k of neu) {
+      kopien.annehmen(k);
+      s.lokal.push({ ...k.wert, fertig: true, versiegelt: true });
+      versiegeln(k.wert.sitzung);
+    }
+    if (!neu.length) return false;
+    s.lokal.sort((a, b) => (a.id < b.id ? -1 : 1));
+    speichereLokal();
+    return true;
   }
 
   function melde() {
@@ -590,6 +611,7 @@ export function githubQuelle({ apiBase, test = false }) {
    */
   async function nachsehen() {
     if (s.zugangFehler) throw s.zugangFehler;
+    if (await nimmVerwaiste()) s.fremd += 1;
     const zweige = await gh(`/repos/${repo()}/branches?per_page=100`);
     const kopfVon = (name) => (Array.isArray(zweige) ? zweige.find((b) => b.name === name)?.commit?.sha : null) || null;
     const haupt = kopfVon(s.zugang.zweig || "main");
@@ -625,12 +647,18 @@ export function githubQuelle({ apiBase, test = false }) {
 
   // ---------------------------------------------------------------- offene Änderungen
 
+  /** Hier getroffene Entscheidungen bei Konflikten: Kennung der Änderung -> „meine“ oder „verwerfen“. */
+  const entschieden = () => new Map([...s.schlange.aenderungen, ...s.lokal].filter((e) => e.entscheidung).map((e) => [e.zu, e.entscheidung]));
+
   function offene() {
     const oben = new Set(s.schlange.aenderungen.map((e) => e.id));
+    const wahl = entschieden();
+    const status = (e) => s.rueckmeldung[e.id]?.status;
     return [
-      ...s.schlange.aenderungen.filter((e) => !NICHT_ANWENDEN.has(s.rueckmeldung[e.id]?.status)),
+      ...s.schlange.aenderungen.filter((e) => !NICHT_ANWENDEN.has(status(e)) || (status(e) === "konflikt" && wahl.get(e.id) === "meine")),
       ...s.lokal.filter((e) => !oben.has(e.id)),
-    ];
+    ].filter((e) => !e.entscheidung && wahl.get(e.id) !== "verwerfen")
+      .map((e) => (wahl.get(e.id) === "meine" ? { ...e, vorrang: true } : e));
   }
 
   /** Felder mit offenen Änderungen: Zettel -> { Feld: Text } (wie Werkstatt.overlay auf dem Laptop). */
@@ -669,8 +697,9 @@ export function githubQuelle({ apiBase, test = false }) {
     for (const [path, roh] of s.materialRoh) {
       for (const [id, grund] of materialStand(path, roh).konflikte) s.konflikte.set(id, grund);
     }
+    const wahl = entschieden();
     return [...s.schlange.aenderungen, ...s.lokal]
-      .filter((e) => s.konflikte.has(e.id) || s.rueckmeldung[e.id]?.status === "konflikt")
+      .filter((e) => !e.entscheidung && !wahl.has(e.id) && (s.konflikte.has(e.id) || s.rueckmeldung[e.id]?.status === "konflikt"))
       .map((e) => ({ ...e, grund: s.konflikte.get(e.id) || s.rueckmeldung[e.id]?.grund || "" }));
   }
 
@@ -713,10 +742,11 @@ export function githubQuelle({ apiBase, test = false }) {
     if (!own && s.versiegelt.has(sitzung)) return { status: "neu-ansetzen", text };
     let pos;
     try {
-      pos = locateIn(feld, text, vorher, Number.isInteger(start) ? start : -1);
+      pos = stelle(text, { feld, vorher, nachher, start });
     } catch (err) {
       if (!(err instanceof Konflikt)) throw err;
-      return { status: "konflikt", meldung: err.message, text };
+      if (feld !== "title" || cleanNachher(feld, nachher)) return { status: "konflikt", meldung: err.message, text };
+      pos = 0;
     }
     const clean = cleanNachher(feld, nachher);
     if (feld === "title" && !clean) return { status: "fehler", meldung: "Ein Titel darf nicht leer sein.", text };
@@ -749,7 +779,7 @@ export function githubQuelle({ apiBase, test = false }) {
     const { text } = applyList(roh, offene().filter((e) => e !== own && e.datei === path));
     let pos;
     try {
-      pos = locateIn("content", text, vorher, Number.isInteger(start) ? start : -1);
+      pos = stelle(text, { datei: path, vorher, nachher, start });
     } catch (err) {
       if (!(err instanceof Konflikt)) throw err;
       return { status: "konflikt", meldung: err.message, text };
@@ -1044,17 +1074,8 @@ export function githubQuelle({ apiBase, test = false }) {
     },
 
     async bereit() {
-      if (!s.zugang?.token || !s.zugang?.repo) return false;
-      // Angefangene Bearbeitungen aus einer früheren Sitzung (Seite geschlossen, Akku leer) gelten als fertig.
-      if (s.lokal.some((e) => !e.versiegelt)) {
-        for (const e of s.lokal) {
-          e.fertig = true;
-          e.versiegelt = true;
-          versiegeln(e.sitzung);
-        }
-        speichereLokal();
-      }
-      return true;
+      await nimmVerwaiste();
+      return Boolean(s.zugang?.token && s.zugang?.repo);
     },
 
     async zugangsdatei(passwort) {
@@ -1257,6 +1278,11 @@ export function githubQuelle({ apiBase, test = false }) {
       }
     },
 
+    /** Die Seite schließt: Das nächste Fenster übernimmt, was noch nicht hochgeladen ist. */
+    fensterZu() {
+      kopien.freigeben();
+    },
+
     async aenderungen() {
       await laden();
       const konflikte = konfliktListe();
@@ -1279,8 +1305,18 @@ export function githubQuelle({ apiBase, test = false }) {
       };
     },
 
-    async aktion() {
-      return { ok: false, meldung: "Das geht nur im Reader auf dem Laptop." };
+    /** Konflikt entscheiden: gilt hier sofort; der Laptop führt es aus, sobald er den Zweig abholt. */
+    async aktion(aktion, id) {
+      await laden();
+      const zu = konfliktListe().find((e) => e.id === id);
+      if (!zu || !["meine", "verwerfen"].includes(aktion)) return { ok: false, meldung: "Dieser Konflikt ist schon erledigt.", bearbeitung: zaehle() };
+      s.lokal.push({ id: neueId(), sitzung: `entscheidung-${id}`, ...(zu.datei === undefined ? { zettel: zu.zettel } : { datei: zu.datei }),
+        ...(zu.feld ? { feld: zu.feld } : {}), titel: zu.titel || "", vorher: "", nachher: "", start: -1, entscheidung: aktion, zu: id,
+        erstellt: ortsZeit(new Date()), geaendert: ortsZeit(new Date()), geraet: GERAET, wer: "du", seit: Date.now(), fertig: true, versiegelt: true });
+      speichereLokal();
+      planeHochladen(true);
+      melde();
+      return { ok: true, bearbeitung: zaehle() };
     },
 
     async sichern() {

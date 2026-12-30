@@ -26,7 +26,7 @@ const FELDER = {
   gruppe: ["id", "name", "offen"],
   figur: ["id", "name", "kurz", "gruppe", "farbe", "schmal", "rolle", "bogen", "notiz"],
   strang: ["id", "name", "frage", "notiz"],
-  wahl: ["id", "name", "figur", "wege", "rat", "warum", "gewaehlt"],
+  wahl: ["id", "name", "figur", "ort", "wege", "rat", "warum", "gewaehlt"],
   kapitel: ["id", "kern", "notiz"],
   punkt: ["id", "ort", "rang", "titel", "text", "figuren", "strang", "stand", "wende", "tod", "orte", "warum", "wahl", "notiz"],
 };
@@ -134,6 +134,40 @@ export function mischen(basis, server, meins) {
 }
 
 /**
+ * Ein Satz wurde an zwei Orten geändert: beide Fassungen Feld für Feld in die Datei einsetzen.
+ * Dieselbe Regel wie mische_zeile in reader/karte.py. null: kein einzelner Satz.
+ */
+export function mischeZeile(text, vorher, nachher) {
+  try {
+    const basis = JSON.parse(vorher);
+    const meins = nachher.trim() ? JSON.parse(nachher) : null;
+    if (!basis?.t || (meins && schluessel(meins) !== schluessel(basis))) return null;
+    const zeilen = text.split("\n");
+    for (let i = 0; i < zeilen.length; i += 1) {
+      if (!zeilen[i].trim()) continue;
+      const aus = JSON.parse(zeilen[i]);
+      if (schluessel(aus) !== schluessel(basis)) continue;
+      if (!meins) return text; // hier gelöscht, dort geändert: die Änderung bleibt
+      for (const feld of new Set([...Object.keys(basis), ...Object.keys(meins)])) {
+        if (feld === "alt" || JSON.stringify(basis[feld]) === JSON.stringify(meins[feld])) continue;
+        if (feld in meins) aus[feld] = meins[feld];
+        else delete aus[feld];
+      }
+      const alt = Object.fromEntries(Object.entries({ ...(meins.alt || {}), ...(aus.alt || {}) })
+        .filter(([feld, wert]) => JSON.stringify(wert) !== JSON.stringify(aus[feld] ?? null)));
+      delete aus.alt;
+      if (Object.keys(alt).length) aus.alt = alt;
+      zeilen[i] = JSON.stringify(aus);
+      return zeilen.join("\n");
+    }
+    if (!meins) return text;
+    return [zeilen[0], nachher.trim(), ...zeilen.slice(1)].join("\n"); // dort gelöscht, hier geändert: sie bleibt
+  } catch {
+    return null;
+  }
+}
+
+/**
  * Die nächste Zeilenänderung, die `offen` (Schlüssel -> Satz oder null) in die Datei bringt, oder null.
  * Neue Sätze kommen alle zusammen direkt unter die Kopfzeile: die ändert sich nie, dort passt es immer.
  */
@@ -234,7 +268,7 @@ export function modell(saetze, kapitelfolge) {
   const teile = [];
   for (const k of kapitel) {
     const t = anfang.get(k.id);
-    if (t || !teile.length) teile.push({ id: t?.id || "anfang", name: t?.name || "", kapitel: [] });
+    if (t || !teile.length) teile.push({ id: t?.id || "anfang", name: t?.name || "", offen: Boolean(t?.offen), kapitel: [] });
     teile.at(-1).kapitel.push(k);
   }
   if (ohneOrt.punkte.length) teile.push({ id: "ohne", name: "Ohne Ort", kapitel: [ohneOrt] });

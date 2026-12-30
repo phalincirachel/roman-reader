@@ -12,12 +12,14 @@ import {
 } from "./textsatz.js";
 import { marked } from "./vendor/marked.esm.js";
 import { LOKALER_RECHNER, waehleQuelle } from "./daten.js";
-import { applyChange, locate, normalizeNachher, titelZeile, zeilenAenderung } from "./aenderung.js";
+import { applyChange, enthalten, normalizeNachher, titelZeile, zeilenAenderung } from "./aenderung.js";
 import { markdownSetzen, markdownLesen, markdownKlartext } from "./markdown.js";
 import { kindOf } from "./zkn3.js";
 import { FARBEN, OHNE_FARBE, auswahlFormatieren, domLesen, feldHtml, klartext, zerlege, zusammensetzen } from "./format.js";
 import { exportHtml, exportName, leseExport } from "./export.js";
 import { Verlauf, anwenden, schrittVon, textDiff } from "./verlauf.js";
+import { rand } from "./griff.js";
+import { Kopien } from "./kopien.js";
 import { karteEinrichten } from "./karte.js";
 import { KARTE_DATEI, karteMarkdown, unterschied } from "./karte-daten.js";
 
@@ -1196,24 +1198,24 @@ const gleicheAenderung = (a, b) => Boolean(a && b) && a.start === b.start && a.v
 
 const sitzungen = new Map(); // `${zettel}\0${feld}` -> Sitzung
 
-const RETTUNG = "rettung";
+// Welchen Stand des Zettels ein Feld gerade zeigt. Jede Änderung wird von diesem Stand aus berechnet, nie
+// vom zuletzt geladenen: Kommt ein neuer Stand an, während das Feld ihn noch nicht zeigen kann (etwa weil
+// gerade getippt wird), sähe es sonst aus, als hättest du alles Neue zurückgenommen – und genau das würde
+// gespeichert (so überschrieb das Handy am 3.12.2026 ein Kapitel mit einem alten Stand).
+const angezeigt = new WeakMap(); // Feld -> Text des Zettels, wie er darin steht
+const zeigtStand = (ed, text) => angezeigt.set(ed, String(text ?? ""));
+
 let rettungWarnung = false;
+const rettungskopien = new Kopien("roman.rettung");
+const rettungVergeblich = new Set(); // Kopien, die sich gerade nicht einspielen lassen: erst beim nächsten Öffnen wieder
 const rettung = {
-  alle: () => store.get(RETTUNG, {}),
   merken(eintrag) {
-    const alle = rettung.alle();
-    alle[eintrag.key] = eintrag;
-    if (!store.set(RETTUNG, alle) && !rettungWarnung) {
+    if (!rettungskopien.merken(eintrag.key, eintrag) && !rettungWarnung) {
       rettungWarnung = true;
       toast("Der Browser lässt keine Rettungskopie mehr zu", "Bitte bald speichern oder etwas Text kopieren.", 10000);
     }
   },
-  loeschen(key) {
-    const alle = rettung.alle();
-    if (!(key in alle)) return;
-    delete alle[key];
-    store.set(RETTUNG, alle);
-  },
+  loeschen: (key) => rettungskopien.loeschen(key),
 };
 
 function sitzungMerken(s) {
@@ -1242,7 +1244,7 @@ function startSitzung(ed, { ausDemZettel = false } = {}) {
     vorhanden.ed = ed;
     return vorhanden;
   }
-  const raw = fieldText(entry, feld);
+  const raw = angezeigt.get(ed) ?? fieldText(entry, feld);
   // basis: derselbe Stand, wie der Browser ihn zurückliest (sonst – wenn schon getippt wurde – die kanonische Fassung des Zettels)
   const basis = feld === "title" ? raw : ausDemZettel ? kanonischeBasis(feld, raw) : edText(ed);
   const s = { key, id: uid(), zettel: entry.id, feld, raw, basis, ursprung: raw, jetzt: feld === "title" ? raw : basis,
@@ -1252,12 +1254,14 @@ function startSitzung(ed, { ausDemZettel = false } = {}) {
   return s;
 }
 
-/** Nach dem Setzen eines Kapitels: die Felder mit laufender Sitzung wieder an sie binden. */
+/** Nach dem Setzen eines Kapitels: merken, welchen Stand die Felder zeigen, und laufende Sitzungen wieder binden. */
 function bindeSitzungen(root = doc) {
-  if (!sitzungen.size) return;
   for (const ed of $$(".blk[data-feld] > .ed", root)) {
     const entry = containerEntry(ed);
-    const s = entry && sitzungen.get(fkey(entry.id, ed.closest(".blk").dataset.feld));
+    if (!entry) continue;
+    const feld = ed.closest(".blk").dataset.feld;
+    const s = sitzungen.get(fkey(entry.id, feld));
+    zeigtStand(ed, s ? s.raw : fieldText(entry, feld));
     if (!s) continue;
     ed._sitzung = s;
     s.ed = ed;
@@ -1269,29 +1273,7 @@ function zustand(s, status, detail = "") {
   s.zustand = status;
   s.meldung = detail;
   if (s.ed?.isConnected) setBlockState(s.ed.closest(".blk"), status, detail);
-  zeigeUngesichert();
   zeigeStatus();
-}
-
-/** Kopfzeile: ein unübersehbarer Hinweis, solange etwas nicht gespeichert ist. */
-function zeigeUngesichert() {
-  const el = $("#ungesichert");
-  const offen = [...sitzungen.values()].filter((s) => s.zustand === "nichtGespeichert" || s.zustand === "konflikt");
-  const material = [...materialSitzungen.values()].filter((s) => s.versuche || s.konflikt);
-  const inKarte = karte?.stand === "fehlt" ? 1 : 0;
-  const n = offen.length + material.length + inKarte;
-  if (!n) {
-    el.hidden = true;
-    el.textContent = "";
-  } else {
-    const konflikt = offen.some((s) => s.zustand === "konflikt") || material.some((s) => s.konflikt);
-    const ziel = offen[0] ? `#kapitel/${encodeURIComponent(offen[0].zettel)}` : material[0] ? `#material/${escapeHtml(material[0].datei)}` : "#karte";
-    el.innerHTML = `<a href="${ziel}">⚠ ${n === 1 ? "Ein Text ist" : `${n} Texte sind`} noch nicht gespeichert`
-      + `${konflikt ? " (Konflikt – bitte entscheiden)" : ` – ${escapeHtml(quelle?.texte?.nichtErreichbar || "keine Verbindung")}`}. Dein Text bleibt im Feld.</a>`;
-    el.hidden = false;
-  }
-  $(".legend").hidden = el.hidden && !$("#speicherstand").textContent;
-  hdrHeight();
 }
 
 function handleSaveResult(entry, block, session, result, fertig) {
@@ -1304,6 +1286,7 @@ function handleSaveResult(entry, block, session, result, fertig) {
   if (entry && session.feld === "title" && fertig && !session.aktiv && ed && document.activeElement !== ed && ed.textContent !== entry.title) {
     ed.textContent = entry.title;
     session.jetzt = entry.title;
+    zeigtStand(ed, entry.title);
   }
   const outcome = result.einspielen?.status;
   let status = null;
@@ -1345,6 +1328,7 @@ function neuAnsetzen(s, serverText, gesendet) {
   s.id = uid();
   s.letzte = null;
   s.sent = false;
+  if (s.ed) zeigtStand(s.ed, s.raw);
 }
 
 /** Gespeichert und fertig: Sitzung und Rettungskopie weg, das Feld zeigt den gespeicherten Stand. */
@@ -1356,7 +1340,6 @@ function abschliessen(s) {
   rettung.loeschen(s.key);
   const ed = s.ed;
   if (ed && ed._sitzung === s) delete ed._sitzung;
-  zeigeUngesichert();
   if (ed) setTimeout(() => nachEingabe(ed), 0);
   pruefeUpdate();
 }
@@ -1447,7 +1430,11 @@ function save(s, fertig) {
         const weiter = s.aktiv || (s.ed?.isConnected && edText(s.ed) !== jetzt);
         // während des Speicherns weitergeschrieben: vom eigenen Stand aus weiter (wie bei neu-ansetzen)
         if (weiter) neuAnsetzen(s, erwartet ?? (typeof result.text === "string" ? result.text : jetzt), jetzt);
-        else abschliessen(s);
+        else {
+          // Das Feld zeigt jetzt den eigenen, gespeicherten Stand – was anderswo dazukam, setzt nachholen() gleich ein
+          if (s.ed && s.feld !== "title") zeigtStand(s.ed, erwartet ?? s.raw);
+          abschliessen(s);
+        }
       }
     } catch (err) {
       // Der Dienst (bzw. das Gerät) war nicht erreichbar: Text bleibt, Rettungskopie bleibt, später noch einmal
@@ -1492,18 +1479,25 @@ function verwirfSitzung(s) {
 
 let wartendeRettung = null;
 
-/** Beim Öffnen: Rettungskopien von früher wieder in ihre Felder bringen und speichern. */
+/** Rettungskopien geschlossener Fenster wieder in ihre Felder bringen und speichern (je Feld und Datei eine). */
 async function rettungEinspielen({ spaeterSenden = false } = {}) {
-  const alle = rettung.alle();
   let wieder = 0;
   const material = [];
   const offen = [];
-  for (const [key, r] of Object.entries(alle)) {
+  for (const kopie of await rettungskopien.verwaiste()) {
+    const { key, wert: r } = kopie;
+    if (rettungVergeblich.has(kopie.platz)) continue;
     if (r.art === "datei") {
+      if (materialSitzungen.has(r.datei) || material.some((m) => m.datei === r.datei)) continue; // danach (rettungNachsehen)
+      rettungskopien.annehmen(kopie);
       material.push(r);
       continue;
     }
-    if (!r || typeof r.jetzt !== "string" || typeof r.raw !== "string" || sitzungen.has(key)) continue;
+    if (sitzungen.has(key)) continue;
+    if (typeof r.jetzt !== "string" || typeof r.raw !== "string") {
+      rettungVergeblich.add(kopie.platz);
+      continue;
+    }
     let entry = entryById(r.zettel);
     try {
       if (!entry || (r.feld === "misc" && entry.misc === undefined)) {
@@ -1518,8 +1512,11 @@ async function rettungEinspielen({ spaeterSenden = false } = {}) {
         }
       }
     } catch {
+      rettungVergeblich.add(kopie.platz);
       continue; // jetzt nicht lesbar – die Kopie bleibt für das nächste Mal
     }
+    if (sitzungen.has(key)) continue; // inzwischen wird hier geschrieben
+    rettungskopien.annehmen(kopie);
     if (gleicherText(fieldText(entry, r.feld), r.jetzt, r.feld)) {
       rettung.loeschen(key); // ist schon gespeichert
       continue;
@@ -1542,6 +1539,15 @@ async function rettungEinspielen({ spaeterSenden = false } = {}) {
       "Er steht wieder im Feld und wird jetzt gespeichert.", 9000);
   }
   for (const r of material) materialRettung(r);
+}
+
+/** Im Betrieb: Schloss ein anderes Fenster mit Ungespeichertem, wird das hier gespeichert und gezeigt. */
+async function rettungNachsehen() {
+  if (wartendeRettung || !rettungskopien.fremde || sitzungen.size || materialSitzungen.size
+      || document.activeElement?.closest?.("#doc .ed")
+      || (await rettungskopien.verwaiste()).every((k) => rettungVergeblich.has(k.platz))) return;
+  await rettungEinspielen();
+  if (sitzungen.size || materialSitzungen.size) await reloadBook(true);
 }
 
 /** Nach dem ersten GitHub-Abgleich beim Wiederöffnen: nur noch wirklich fehlende Rettungskopien senden. */
@@ -1619,6 +1625,7 @@ function feldNeuSetzen(ed) {
   const entry = containerEntry(ed);
   if (!entry || !block || ed._sitzung || sitzungen.has(fkey(entry.id, block.dataset.feld || "content"))) return; // nie über Ungespeichertes
   const feld = block.dataset.feld || "content";
+  zeigtStand(ed, fieldText(entry, feld));
   if (feld === "title") {
     if (ed.textContent !== entry.title) ed.textContent = entry.title;
   } else {
@@ -1795,6 +1802,7 @@ window.addEventListener("pagehide", () => {
     if (change && !s.promise && !s.konflikt) quelle?.materialVerlassen?.({ datei: s.datei, sitzung: s.id, ...change });
   }
   karte?.verlassen();
+  rettungskopien.freigeben();
   quelle?.fensterZu?.();
 });
 
@@ -2256,7 +2264,7 @@ $("#insp-close").addEventListener("click", closeInsp);
 document.addEventListener("click", (event) => {
   if (insp.hidden) return;
   const target = event.target;
-  if (!target.isConnected || insp.contains(target) || target === searchInput || target.closest?.("[data-oeffnet]")) return;
+  if (!target.isConnected || insp.contains(target) || target === searchInput || target.closest?.("[data-oeffnet], .griff")) return;
   closeInsp();
 });
 
@@ -2430,6 +2438,13 @@ async function openStatus() {
   if (hochladen || a.art === "unten" || a.art === "offline") {
     parts.push(`<p><button class="btn primary" type="button" data-status="hochladen"${state.sichernLaeuft ? " disabled" : ""}>${state.sichernLaeuft ? "Lädt hoch …" : "Jetzt hochladen"}</button></p>`);
   }
+  const felder = ungespeicherte();
+  if (felder.length) {
+    parts.push(`<h4>Noch nicht gespeichert</h4><ul class="aend-liste kurz">${felder.map((f) => `<li><a href="${escapeHtml(f.ziel)}">${escapeHtml(f.name)}</a>${f.konflikt ? " · Konflikt" : ""}</li>`).join("")}</ul>`);
+  }
+  if (o.konflikte.length) {
+    parts.push(`<h4>Welche Fassung gilt?</h4><ul class="aend-liste">${o.konflikte.map((c) => changeItem(c, [["meine", "Diese einsetzen"], ["verwerfen", "Verwerfen"]])).join("")}</ul>`);
+  }
   if (github) {
     if (o.hochladen.length) {
       parts.push(`<h4>Noch nicht auf GitHub (auf diesem Gerät gespeichert)</h4><ul class="aend-liste kurz">${o.hochladen.map(changeZeile).join("")}</ul>`);
@@ -2437,9 +2452,6 @@ async function openStatus() {
     if (o.offen.length) {
       parts.push(`<h4>Auf GitHub – wartet auf den Laptop</h4><p class="hint">${n(o.offen.length, "Änderung von unterwegs ist", "Änderungen von unterwegs sind")} sicher auf GitHub und hier schon zu sehen. In die zkn3 (und damit ins Zettelkasten-Programm) kommen sie, sobald der Reader-Dienst auf dem Laptop läuft; wenige Minuten danach meldet der Laptop das zurück.</p>`
         + `<ul class="aend-liste kurz">${o.offen.map(changeZeile).join("")}</ul>`);
-    }
-    if (o.konflikte.length) {
-      parts.push(`<h4>Konflikte</h4><p class="hint">Die Stelle wurde auf dem Laptop geändert, deshalb kommt diese Fassung nicht in die zkn3. Kopiere sie bei Bedarf; den Eintrag verwirfst du im Reader auf dem Laptop.</p><ul class="aend-liste">${o.konflikte.map((c) => changeItem(c, [])).join("")}</ul>`);
     }
     const grundlage = o.stand?.datum ? `Grundlage ist die zkn3, wie der Laptop sie ${kurzeZeit(o.stand.datum, { lang: true })} gesichert hat${o.offen.length ? ", mit den Änderungen von unterwegs darüber" : ""}.` : "";
     const oben = o.zuletztOben ? ` Dieses Gerät (${o.geraet}) hat zuletzt ${kurzeZeit(o.zuletztOben, { lang: true })} hochgeladen.` : "";
@@ -2459,8 +2471,10 @@ async function openStatus() {
       parts.push(`<h4>Noch nicht auf GitHub</h4><ul class="aend-liste kurz">${files}${git.changeCount > 12 ? `<li><div class="wo">… und ${git.changeCount - 12} weitere</div></li>` : ""}</ul>`);
     }
     if (o.fehler) parts.push(`<p class="hint">Beim letzten Einspielen: ${escapeHtml(o.fehler)}</p>`);
-    if (o.verloren.length) parts.push(`<h4>Fehlen wieder in der zkn3</h4><p class="hint">Diese Änderungen waren eingespielt, stehen aber nicht mehr im Zettel – vermutlich hat das Zettelkasten-Programm einen älteren Stand gespeichert.</p><ul class="aend-liste">${o.verloren.map((c) => changeItem(c, [["erneut", "Erneut einspielen"], ["ignorieren", "Ist in Ordnung"]])).join("")}</ul>`);
-    if (o.konflikte.length) parts.push(`<h4>Konflikte</h4><p class="hint">Die Stelle wurde anderswo geändert, deshalb ist diese Fassung nicht eingespielt. Kopiere sie bei Bedarf und verwirf den Eintrag dann.</p><ul class="aend-liste">${o.konflikte.map((c) => changeItem(c, [["verwerfen", "Verwerfen"]])).join("")}</ul>`);
+    if (o.verloren.length) {
+      parts.push(`<p class="knopfreihe"><button class="btn primary" data-aktion="wiedereinsetzen">Wieder einsetzen</button><button class="btn" data-aktion="ignorieren">So lassen</button></p>`
+        + `<ul class="aend-liste">${o.verloren.map((c) => changeItem(c, [])).join("")}</ul>`);
+    }
     if (o.offen.length) parts.push(`<h4>Noch nicht in der zkn3</h4><p class="hint">${o.programm ? "Das Zettelkasten-Programm ist geöffnet – sie kommen hinein, sobald du es schließt." : "Sie werden gleich eingespielt."}</p><ul class="aend-liste">${o.offen.map((c) => changeItem(c, [])).join("")}</ul>`);
     const geholt = git.unterwegsFehler ? `GitHub ist gerade nicht erreichbar (${git.unterwegsFehler}); Änderungen von unterwegs kommen, sobald es wieder geht.`
       : git.unterwegsGeholt ? `Nach Änderungen von unterwegs (Chromebook, Handy) zuletzt ${kurzeZeit(git.unterwegsGeholt, { lang: true })} gesehen – das geschieht jede Minute.` : "";
@@ -2468,9 +2482,6 @@ async function openStatus() {
   }
   $("#insp-body").innerHTML = parts.join("");
 }
-
-// früherer Name (Hinweiszeile unter der Kopfleiste)
-const openProblems = openStatus;
 
 insp.addEventListener("click", (event) => {
   const button = event.target.closest('[data-status="hochladen"]');
@@ -2485,11 +2496,11 @@ insp.addEventListener("click", async (event) => {
   if (!button) return;
   button.disabled = true;
   try {
-    const result = await quelle.aktion(button.dataset.aktion, button.dataset.id);
+    const result = await quelle.aktion(button.dataset.aktion, button.dataset.id || "");
     if (!result.ok) toast("Das ging nicht", result.meldung || "", 9000);
     if (result.bearbeitung) updateEditStatus(result.bearbeitung);
     await reloadBook(true);
-    await openProblems();
+    await openStatus();
   } catch (err) {
     toast("Das ging nicht", err.message, 9000);
     button.disabled = false;
@@ -2666,7 +2677,6 @@ async function materialFertig(ed) {
       if (state.view?.path === s.datei && state.materialText !== s.stand) materialAuffrischen();
     }
   }
-  zeigeUngesichert();
   zeigeStatus();
 }
 
@@ -2733,7 +2743,7 @@ async function materialRettung(r) {
 insp.addEventListener("click", async (event) => {
   const kopieren = event.target.closest("[data-rettung-kopieren]");
   if (kopieren) {
-    const r = rettung.alle()[kopieren.dataset.rettungKopieren];
+    const r = rettungskopien.wert(kopieren.dataset.rettungKopieren);
     if (r && (await toClipboard(r.nachher))) toast("Kopiert");
     return;
   }
@@ -2776,30 +2786,11 @@ async function showZettel(id, { restore = null } = {}) {
 
 // ------------------------------------------------------------------ Speicherstand, Sichern, Status
 
-/** Die Zeile unter der Kopfleiste: nur wenn etwas nicht passt (Konflikt, Programm offen …). */
+/** Neue Zahlen aus der Werkstatt (Konflikte, wartende und fehlende Änderungen, Programm offen). */
 function updateEditStatus(b) {
   state.edit = b;
-  const el = $("#speicherstand");
-  const n = (count, one, many) => `${count} ${count === 1 ? one : many}`;
-  let text = "";
-  let cls = "";
-  if (b.fehler && quelle?.modus !== "github") { text = `⚠ Speichern gestört: ${b.fehler}`; cls = "problem"; }
-  else if (b.konflikte) { text = `⚠ ${n(b.konflikte, "Konflikt", "Konflikte")}`; cls = "problem"; }
-  else if (b.verloren) { text = `⚠ ${n(b.verloren, "Änderung fehlt", "Änderungen fehlen")} wieder in der zkn3`; cls = "problem"; }
-  else if (b.programm && b.offen) { text = `⏳ ${n(b.offen, "Änderung wartet", "Änderungen warten")}, bis das Zettelkasten-Programm geschlossen ist`; cls = "wartet"; }
-  else if (b.programm) { text = "Zettelkasten-Programm geöffnet – Änderungen warten bis zum Schließen"; cls = "wartet"; }
-  el.className = `speicherstand ${cls}`;
-  el.innerHTML = text ? `<a href="#" data-oeffnet="1" id="zu-aenderungen">${escapeHtml(text)}</a>` : "";
-  el.parentElement.hidden = !text && $("#ungesichert").hidden; // die Zeile erscheint nur, wenn es etwas zu melden gibt
-  hdrHeight();
   zeigeStatus();
 }
-
-$("#speicherstand").addEventListener("click", (event) => {
-  if (event.target.id !== "zu-aenderungen") return;
-  event.preventDefault();
-  openStatus();
-});
 
 const pad2 = (n) => String(n).padStart(2, "0");
 
@@ -2841,6 +2832,19 @@ function statusArt() {
     return { art: "problem", text: "Nicht gespeichert",
       satz: `${n(nichtGespeichert, "Ein Text ist", "Texte sind")} noch nicht gespeichert – ${quelle?.texte?.nichtErreichbar || "keine Verbindung"}. Dein Text bleibt im Feld und wird von selbst gespeichert.` };
   }
+  // Der Text bleibt stehen, wo er steht; hier geht es um Änderungen, die nicht (mehr) in der zkn3 sind
+  const edit = state.edit || {};
+  if (edit.fehler && !github) return { art: "problem", text: "Speichern gestört", satz: `Beim letzten Einspielen in die zkn3: ${edit.fehler}` };
+  if (edit.verloren) {
+    return { art: "problem", text: n(edit.verloren, "Änderung fehlt", "Änderungen fehlen"),
+      satz: `Das Zettelkasten-Programm hat einen älteren Stand gespeichert: ${n(edit.verloren, "Änderung steht", "Änderungen stehen")} nicht mehr in der zkn3.` };
+  }
+  if (konflikte) return { art: "problem", text: "Konflikt", satz: "Dieselben Wörter wurden inzwischen auch anderswo geändert – im Feld steht, was gilt." };
+  if (edit.konflikte) return { art: "problem", text: n(edit.konflikte, "Konflikt", "Konflikte"), satz: "Dieselben Wörter wurden an zwei Orten verschieden geändert." };
+  if (edit.programm && edit.offen) {
+    return { art: "unten", text: "Wartet auf das Programm",
+      satz: `${n(edit.offen, "Änderung wartet", "Änderungen warten")}: Sobald du das Zettelkasten-Programm schließt, kommen sie in die zkn3.` };
+  }
   if (!git) return { art: "unbekannt", text: github ? "GitHub …" : "Sichern", satz: "Wird geprüft …" };
   const offen = (git.changeCount || 0) + (git.ahead || 0);
   const wartend = offen || tippt;
@@ -2853,7 +2857,6 @@ function statusArt() {
   }
   if (state.sichernLaeuft || git.laeuft) return { art: "laedt", text: "Lädt hoch …", satz: "Wird gerade zu GitHub hochgeladen …" };
   if (github && git.fehler) return { art: "problem", text: "Hochladen gestört", satz: `${git.fehler} Deine Änderungen sind auf diesem Gerät gespeichert.` };
-  if (konflikte) return { art: "problem", text: "Konflikt", satz: "Eine Stelle wurde inzwischen anderswo geändert – bitte im Feld entscheiden." };
   if (wartend) {
     const satz = github
       ? `${offen ? n(offen, "Änderung ist", "Änderungen sind") : "Was du eben getippt hast, ist"} noch nicht auf GitHub (auf diesem Gerät gespeichert). Das geht in wenigen Sekunden von selbst.`
@@ -2866,7 +2869,20 @@ function statusArt() {
   if (github && git.prueft) return { art: "unbekannt", text: "Stand wird abgeglichen …", zeit,
     satz: "Der gespeicherte Stand ist geöffnet. Änderungen von GitHub werden im Hintergrund abgeholt." };
   return { art: "oben", text: "Auf GitHub ✓", zeit,
-    satz: `Alles ist auf GitHub${zeit ? ` – Stand ${kurzeZeit(zeit, { lang: true })}` : ""}.` };
+    satz: `Alles ist auf GitHub${zeit ? ` – Stand ${kurzeZeit(zeit, { lang: true })}` : ""}.`
+      + `${edit.programm ? " Das Zettelkasten-Programm ist offen: Was du jetzt schreibst, kommt beim Schließen in die zkn3." : ""}` };
+}
+
+/** Felder, deren Text noch nirgends gespeichert ist: { ziel, name, konflikt }. */
+function ungespeicherte() {
+  const titel = (id) => state.book?.entries.find((e) => String(e.id) === String(id))?.title || `Zettel ${id}`;
+  return [
+    ...[...sitzungen.values()].filter((s) => s.zustand === "nichtGespeichert" || s.zustand === "konflikt")
+      .map((s) => ({ ziel: `#kapitel/${encodeURIComponent(s.zettel)}`, name: titel(s.zettel), konflikt: s.zustand === "konflikt" })),
+    ...[...materialSitzungen.values()].filter((s) => s.versuche || s.konflikt)
+      .map((s) => ({ ziel: `#material/${s.datei}`, name: state.material?.find((m) => m.path === s.datei)?.title || s.datei, konflikt: Boolean(s.konflikt) })),
+    ...(karte?.stand === "fehlt" ? [{ ziel: "#karte", name: "Karte", konflikt: false }] : []),
+  ];
 }
 
 /** Knopf oben rechts: zeigt den Stand, ein Klick zeigt Einzelheiten (und lädt hoch, wenn etwas fehlt). */
@@ -2884,6 +2900,8 @@ function zeigeStatus() {
     + `${zeit ? `<span class="st-zeit">${escapeHtml(zeit)}</span>` : ""}`;
   button.title = `${a.satz}\nEin Klick zeigt Einzelheiten${a.art === "unten" || a.art === "offline" ? " und lädt sofort hoch" : ""}.`;
   button.setAttribute("aria-label", `${a.text}${zeit ? ` (${zeit})` : ""}`);
+  const meldung = a.art === "problem" ? a.satz : ""; // wird vorgelesen, sobald etwas nicht stimmt
+  if ($("#meldung").textContent !== meldung) $("#meldung").textContent = meldung;
   const kopf = !insp.hidden && insp.dataset.art === "status" ? $(".st-kopf", insp) : null;
   if (kopf) {
     kopf.className = `st-kopf st-${a.art}`;
@@ -2923,8 +2941,15 @@ function statusKlick() {
   if (a.art === "unten" || a.art === "offline" || (a.art === "problem" && state.git?.changeCount)) sichern();
 }
 
-function toast(title, detail = "", ms = 3500) {
-  toastEl.innerHTML = `${escapeHtml(title)}${detail ? `<small>${escapeHtml(detail)}</small>` : ""}`;
+/** Kurze Meldung unten; knopf { name, tun } bietet an, sie gleich zurückzunehmen. */
+function toast(title, detail = "", ms = 3500, knopf = null) {
+  toastEl.innerHTML = `<span>${escapeHtml(title)}${detail ? `<small>${escapeHtml(detail)}</small>` : ""}</span>${knopf ? `<button type="button">${escapeHtml(knopf.name)}</button>` : ""}`;
+  if (knopf) {
+    $("button", toastEl).addEventListener("click", () => {
+      toastEl.hidden = true;
+      knopf.tun();
+    });
+  }
   toastEl.hidden = false;
   clearTimeout(toastTimer);
   toastTimer = setTimeout(() => { toastEl.hidden = true; }, ms);
@@ -2983,6 +3008,7 @@ async function pollEinmal() {
     await materialAuffrischen();
     await karte?.pruefen();
     await rettungNachholen();
+    await rettungNachsehen();
     pruefeUpdate();
   } catch (err) {
     if (err?.zugang) {
@@ -3244,17 +3270,11 @@ function sitzungRuhig(s) {
   return s.sent ? jetzt === s.gesendet : !aenderungVon(s, jetzt);
 }
 
-/** Steht die eigene, schon gesendete Änderung im neuen Stand? (Sonst ist es ein Konflikt.) */
+/** Steht die eigene, schon gesendete Änderung im neuen Stand – auch zusammengeführt? (Sonst ist es ein Konflikt.) */
 function enthaeltEigenes(text, change, feld) {
   if (feld === "title") return titelZeile(change.nachher) === text;
-  const nachher = normalizeNachher(change.nachher);
-  if (!nachher.trim()) return true; // gelöscht: das lässt sich nicht nachsehen
-  try {
-    locate(text, nachher, Number.isInteger(change.start) ? change.start : 0);
-    return true;
-  } catch {
-    return false;
-  }
+  if (!normalizeNachher(change.nachher).trim()) return true; // gelöscht: das lässt sich nicht nachsehen
+  return enthalten(text, { ...change, feld });
 }
 
 /** Die Sitzung eines Feldes, das eben den neuen Stand bekam, rechnet ab jetzt von dort aus. */
@@ -3283,7 +3303,10 @@ function feldAuffrischen(ed, entry, feld) {
   if (s && !sitzungRuhig(s)) return false;
   if (!s && komponiert && document.activeElement === ed) return false;
   const neu = fieldText(entry, feld);
-  if (gleicherText(neu, edText(ed), feld)) return true;
+  if (gleicherText(neu, edText(ed), feld)) {
+    if (!s) zeigtStand(ed, neu);
+    return true;
+  }
   // Fehlt darin, was hier eben gespeichert wurde, wurde dieselbe Stelle zugleich anderswo geändert:
   // Dann bleibt das Feld, wie es ist – beim Verlassen meldet das Speichern den Konflikt.
   if (s?.sent && s.letzte && !enthaeltEigenes(neu, s.letzte, feld)) return true;
@@ -3296,6 +3319,7 @@ function feldAuffrischen(ed, entry, feld) {
     const { html } = feldHtml(neu, { term: state.term, markClass: feld === "misc" ? "treffer-v" : "treffer", formate: feld === "content" });
     ed.innerHTML = html + (neu.endsWith("\n") ? '<br data-ende="">' : "");
   }
+  zeigtStand(ed, neu);
   const jetzt = klarText(ed);
   if (stelle) setzeAuswahl(ed, { start: neueStelle(stelle.start, alt, jetzt), end: neueStelle(stelle.end, alt, jetzt) });
   sichtHalten(ed, anker, alt, jetzt);
@@ -3481,12 +3505,14 @@ function materialAuffrischen() {
 
 async function materialAuffrischenLauf() {
   const v = state.view;
+  const vorher = state.materialText;
   let text;
   try {
     text = await quelle.materialText(v.path);
   } catch {
     return; // nicht erreichbar oder nicht mehr da: siehe poll
   }
+  if (state.materialText !== vorher) return; // inzwischen hier gespeichert: Das Gelesene ist vielleicht älter
   const ed = $(".md-editor", doc);
   if (!gleicheAnsicht(state.view, v) || !ed || typeof text !== "string" || text === state.materialText) return;
   const s = ed._material;
@@ -3764,28 +3790,32 @@ insp.addEventListener("click", async (event) => {
 // Auf schmalen Bildschirmen wandern Ansicht, Blättern, Suche, Schalter, Export ins Menü „⋯“. Es sind
 // dieselben Bedienelemente wie am Laptop (nur woanders), damit es nur einen Reader gibt.
 
-const MENU_TEILE = [["#views", "ansicht"], ["#vor", "ansicht"], ["#weiter", "ansicht"], ["#suche", "suche"],
-  ["#toggles", "anzeige"], ["#btn-schreibtisch", "mehr"], ["#btn-export", "mehr"]];
+// Die Kopfleiste bleibt immer eine Zeile: Was nicht mehr hineinpasst, wandert ins Menü „⋯“ (bis zu dieser Breite).
+const [HANDY, SCHMAL, MITTEL] = ["(max-width: 640px)", "(max-width: 1000px)", "(max-width: 1400px)"].map((q) => window.matchMedia(q));
+const MENU_TEILE = [["#views", "ansicht", HANDY], ["#vor", "ansicht", HANDY], ["#weiter", "ansicht", HANDY], ["#suche", "suche", SCHMAL],
+  ["#toggles", "anzeige", MITTEL], ["#btn-schreibtisch", "mehr", MITTEL], ["#btn-export", "mehr", MITTEL]];
 const platzhalter = new Map();
 
 function layoutAnpassen() {
   const handy = istHandy();
   document.body.classList.toggle("handy", handy);
   const menu = $("#menu");
-  for (const [sel, gruppe] of MENU_TEILE) {
+  document.body.classList.toggle("mit-menu", MITTEL.matches);
+  for (const [sel, gruppe, bis] of MENU_TEILE) {
     const el = $(sel);
     if (!el) continue;
-    if (handy && !platzhalter.has(sel)) {
+    const insMenue = bis.matches;
+    if (insMenue && !platzhalter.has(sel)) {
       const marke = document.createComment(sel);
       el.before(marke);
       platzhalter.set(sel, marke);
       $(`.menu-gruppe[data-g="${gruppe}"]`, menu).append(el);
-    } else if (!handy && platzhalter.has(sel)) {
+    } else if (!insMenue && platzhalter.has(sel)) {
       platzhalter.get(sel).replaceWith(el);
       platzhalter.delete(sel);
     }
   }
-  if (!handy) menuZu();
+  menuZu();
   hdrHeight();
   leistePlatz();
 }
@@ -3804,14 +3834,37 @@ function menuUmschalten() {
 
 // ------------------------------------------------------------------ Bedienelemente
 
+/** Ränder von Inhaltsverzeichnis und Fenster unten rechts: ziehen, Doppelklick = wieder von selbst. */
+function wireRaender() {
+  const masse = store.get("fenster", {}) || {};
+  const wurzel = document.documentElement.style;
+  const nutze = () => {
+    for (const [name, wert] of [["--toc", masse.toc], ["--insp-b", masse.inspB], ["--insp-h", masse.inspH], ["--insp-max", masse.inspH && "calc(100dvh - 5rem)"]]) {
+      if (wert) wurzel.setProperty(name, typeof wert === "number" ? `${wert}px` : wert);
+      else wurzel.removeProperty(name);
+    }
+  };
+  const merke = () => store.set("fenster", masse);
+  const setze = (feld) => (px) => {
+    masse[feld] = px ? Math.round(px) : null;
+    nutze();
+  };
+  nutze();
+  rand(tocPanel, { an: document.body, seite: "rechts", name: "Breite des Inhalts", min: 200, max: () => Math.min(620, window.innerWidth * 0.6), wert: () => tocPanel.offsetWidth, setze: setze("toc"), merke })
+    .classList.add("toc-griff");
+  rand(insp, { seite: "links", name: "Breite des Fensters", min: 280, max: () => Math.min(900, window.innerWidth - 32), wert: () => insp.offsetWidth, setze: setze("inspB"), merke });
+  rand(insp, { seite: "oben", name: "Höhe des Fensters", min: 160, max: () => window.innerHeight - 80, wert: () => insp.offsetHeight, setze: setze("inspH"), merke });
+}
+
 function wireUi() {
   baueLeiste();
+  wireRaender();
   $("#views").addEventListener("click", (event) => {
     const button = event.target.closest("button");
     if (!button) return;
     go(`${button.dataset.view}/${currentEntryId()}`);
   });
-  karte = karteEinrichten($("#karte"), {
+  karte = karteEinrichten($("#karte"), $("#karte-leiste"), {
     quelle: () => quelle,
     store,
     uid,
@@ -3828,7 +3881,6 @@ function wireUi() {
     },
     schrittMerken: () => verlauf.merken(),
     zustand: () => {
-      zeigeUngesichert();
       zeigeStatus();
     },
     antwort: (result) => {
@@ -3836,6 +3888,7 @@ function wireUi() {
       if (result.bearbeitung) updateEditStatus(result.bearbeitung);
     },
     sucheZu: () => { searchInput.value = ""; },
+    ort: (name) => { if (state.view?.mode === "karte") $("#ort").textContent = name; },
   });
   $("#btn-karte").addEventListener("click", () => {
     if (state.view?.mode !== "karte") go(`karte/${currentEntryId()}`);
@@ -3880,7 +3933,7 @@ function wireUi() {
     // In schmalen Fenstern liegt das Inhaltsverzeichnis über dem Text: ein Tipp daneben schließt es
     if (tocSchwebt() && tocOpen() && target.isConnected && !target.closest?.("#inhalt, #inhalt-knopf")) setTocOpen(false);
   });
-  handyAnsicht.addEventListener("change", layoutAnpassen);
+  for (const breite of [HANDY, SCHMAL, MITTEL]) breite.addEventListener("change", layoutAnpassen);
   window.visualViewport?.addEventListener("resize", () => { leistePlatz(); markeSichtbar(); });
   window.visualViewport?.addEventListener("scroll", leistePlatz);
   layoutAnpassen();

@@ -9,17 +9,16 @@
 
 import { KARTE_DATEI, lesen, mischen, naechsteAenderung, zeile } from "./karte-daten.js";
 
-const RETTUNG = "karte.offen";
 const gleich = (a, b) => (a ? zeile(a) : "") === (b ? zeile(b) : "");
 
 export class KarteAblage {
   /**
-   * quelle: Funktion, die die Quelle liefert; store: { get, set }; uid: neue Kennung je Speichervorgang;
+   * quelle: Funktion, die die Quelle liefert; kopien: Rettungskopien (kopien.js); uid: neue Kennung je Speichervorgang;
    * geaendert(): der sichtbare Stand hat sich von außen geändert; zustand(): Speicherzustand hat sich geändert;
    * antwort(result): Antwort der Quelle (für die Anzeige des Standes auf GitHub).
    */
-  constructor({ quelle, store, uid, geaendert = () => {}, zustand = () => {}, antwort = () => {}, pause = 1500 }) {
-    Object.assign(this, { quelle, store, uid, geaendert, zustand, antwort, pause });
+  constructor({ quelle, kopien, uid, geaendert = () => {}, zustand = () => {}, antwort = () => {}, pause = 1500 }) {
+    Object.assign(this, { quelle, kopien, uid, geaendert, zustand, antwort, pause });
     this.text = null;
     this.server = new Map(); // Schlüssel -> Satz, wie er gespeichert ist
     this.offen = new Map(); // Schlüssel -> { neu, basis }: noch nicht gespeichert
@@ -37,11 +36,22 @@ export class KarteAblage {
 
   async laden() {
     const text = await this.quelle().materialText(KARTE_DATEI);
-    for (const [key, r] of Object.entries(this.store.get(RETTUNG, {}) || {})) {
-      if (!this.offen.has(key)) this.offen.set(key, { neu: r.neu ?? null, basis: r.basis ?? null });
-    }
+    await this.verwaiste();
     this.uebernimm(text);
     if (this.offen.size) this.planen(0);
+  }
+
+  /** Was ein geschlossenes Fenster nicht mehr speichern konnte, wird hier gespeichert. true = es war etwas da. */
+  async verwaiste() {
+    if (!this.kopien.fremde) return false;
+    let neu = false;
+    for (const kopie of await this.kopien.verwaiste()) {
+      if (this.offen.has(kopie.key)) continue; // erst das Eigene
+      this.kopien.annehmen(kopie);
+      this.offen.set(kopie.key, { neu: kopie.wert.neu ?? null, basis: kopie.wert.basis ?? null });
+      neu = true;
+    }
+    return neu;
   }
 
   /** Neuer Stand der Datei: Offenes darauf anwenden. true = es ist etwas anders als vorher. */
@@ -76,9 +86,8 @@ export class KarteAblage {
   }
 
   merken() {
-    const alles = Object.fromEntries([...this.offen].map(([key, o]) => [key, { neu: o.neu, basis: o.basis }]));
-    if (this.offen.size || this.gemerkt) this.store.set(RETTUNG, alles);
-    this.gemerkt = this.offen.size > 0;
+    for (const [key, o] of this.offen) this.kopien.merken(key, { neu: o.neu, basis: o.basis });
+    for (const key of this.kopien.eintraege) if (!this.offen.has(key)) this.kopien.loeschen(key);
   }
 
   /** Änderungen übernehmen: [[Schlüssel, Satz oder null]] */
@@ -170,8 +179,10 @@ export class KarteAblage {
     } catch {
       return;
     }
-    if (this.lauf || typeof text !== "string" || text === this.text) return;
-    if (this.uebernimm(text)) this.geaendert();
+    const verwaist = await this.verwaiste();
+    if (verwaist) this.planen(0);
+    if (!verwaist && (this.lauf || typeof text !== "string" || text === this.text)) return;
+    if (this.uebernimm(this.lauf || typeof text !== "string" ? this.text : text)) this.geaendert();
     this.zustand();
   }
 
@@ -189,6 +200,7 @@ export class KarteAblage {
       text = text.slice(0, start) + nachher + text.slice(ende);
       for (const key of a.schluessel) rest.delete(key);
     }
+    this.kopien.freigeben();
   }
 
   /** „fehlt“: ließ sich nicht speichern; „offen“: wird gleich gespeichert; „ruhe“: alles gespeichert. */

@@ -3,7 +3,9 @@
 // der Laptop rechnet sie beim Übernehmen um (schreiben.js_offset).
 // Bearbeitet werden Text (content) und Sonstige Vermerke (misc) absatzweise, der Titel (title)
 // als Ganzes. Eine Änderung ohne „feld“ betrifft den Text.
+import { mischeZeile } from "./karte-daten.js";
 import { PY_WS, hasText, pyStrip, stripNewlines } from "./pytext.js";
+import { verschmelze } from "./verschmelzen.js";
 
 export const FELDER = ["content", "title", "misc"];
 const TITEL_UMBRUCH_RE = new RegExp(`[${PY_WS}]*\\n[${PY_WS}]*`, "gu");
@@ -14,6 +16,9 @@ export class Konflikt extends Error {
     this.name = "Konflikt";
   }
 }
+
+/** Der alte Wortlaut steht so nicht mehr da (dann versucht applyChange, beides zusammenzuführen). */
+class NichtGefunden extends Konflikt {}
 
 export const feldVon = (change) => change?.feld || "content";
 
@@ -38,7 +43,7 @@ export function locateIn(feld, text, vorher, hint = -1) {
 export function locate(text, vorher, hint = -1) {
   if (!vorher) {
     if (!hasText(text)) return 0;
-    throw new Konflikt("Das Feld war leer, inzwischen steht anderswo etwas darin.");
+    throw new NichtGefunden("Das Feld war leer, inzwischen steht anderswo etwas darin.");
   }
   const whole = (pos) => {
     const end = pos + vorher.length;
@@ -49,7 +54,7 @@ export function locate(text, vorher, hint = -1) {
   for (let pos = text.indexOf(vorher); pos >= 0; pos = text.indexOf(vorher, pos + 1)) {
     if (whole(pos)) positions.push(pos);
   }
-  if (!positions.length) throw new Konflikt("Dieser Absatz steht so nicht mehr im Zettel – er wurde inzwischen anderswo geändert.");
+  if (!positions.length) throw new NichtGefunden("Dieselben Wörter wurden inzwischen auch anderswo geändert.");
   if (positions.length > 1 && hint < 0) throw new Konflikt("Dieser Absatz kommt im Zettel mehrfach vor.");
   let best = positions[0];
   for (const pos of positions) if (Math.abs(pos - hint) < Math.abs(best - hint)) best = pos;
@@ -66,11 +71,49 @@ export function cleanNachher(feld, nachher) {
   return feld === "title" ? titelZeile(nachher) : normalizeNachher(nachher);
 }
 
-/** Neuer Anzeigetext; ein geleerter Absatz verschwindet samt Leerzeilen. Ein Titel darf nicht leer werden. */
+/** Wo die Änderung hingehört – sonst Konflikt. Geht es nur zusammengeführt, bleibt es bei der vermuteten Stelle. */
+export function stelle(text, change) {
+  const start = Number.isInteger(change.start) ? change.start : -1;
+  try {
+    return locateIn(feldVon(change), text, change.vorher, start);
+  } catch (err) {
+    if (!(err instanceof NichtGefunden)) throw err;
+    applyChange(text, change);
+    return start;
+  }
+}
+
+/** Steht diese Änderung schon im Text? (Auch dann, wenn dort inzwischen noch anderes geändert wurde.) */
+export function enthalten(text, change) {
+  try {
+    return applyChange(text, change) === text;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Neuer Anzeigetext; ein geleerter Absatz verschwindet samt Leerzeilen. Ein Titel darf nicht leer werden.
+ * Wurde dieselbe Stelle inzwischen anderswo geändert, werden beide Bearbeitungen zusammengeführt;
+ * `change.vorrang`: du hast dich für diese Fassung entschieden, sie gilt auch bei denselben Wörtern.
+ */
 export function applyChange(text, change) {
   const feld = feldVon(change);
   if (!FELDER.includes(feld)) throw new Konflikt(`Das Feld „${feld}“ lässt sich nicht bearbeiten.`);
-  const pos = locateIn(feld, text, change.vorher, Number.isInteger(change.start) ? change.start : -1);
+  const start = Number.isInteger(change.start) ? change.start : -1;
+  let pos;
+  try {
+    pos = locateIn(feld, text, change.vorher, start);
+  } catch (err) {
+    if (!(err instanceof NichtGefunden)) throw err;
+    const vorrang = Boolean(change.vorrang);
+    if (vorrang && feld === "title") return titelZeile(change.nachher) || text;
+    const beides = String(change.datei || "").endsWith(".jsonl") ? mischeZeile(text, change.vorher, change.nachher)
+      : verschmelze(text, change.vorher, change.nachher, start, vorrang);
+    if (beides !== null) return beides;
+    if (!vorrang) throw err;
+    return `${text.replace(/\n+$/, "")}\n\n${normalizeNachher(change.nachher)}`; // die Stelle gibt es nicht mehr: ans Ende
+  }
   if (feld === "title") {
     const titel = titelZeile(change.nachher);
     if (!titel) throw new Konflikt("Ein Titel darf nicht leer sein.");
@@ -171,7 +214,8 @@ export function zeilenAenderung(roh, basis, neu) {
 // ------------------------------------------------------------------ Warteschlange „unterwegs“
 
 /** Felder, die eine Änderung auf GitHub trägt (alles andere bleibt auf dem Gerät). */
-export const QUEUE_FIELDS = ["id", "zettel", "datei", "feld", "titel", "vorher", "nachher", "start", "erstellt", "geaendert", "geraet", "wer", "basis"];
+export const QUEUE_FIELDS = ["id", "zettel", "datei", "feld", "titel", "vorher", "nachher", "start", "erstellt", "geaendert", "geraet", "wer", "basis",
+  "entscheidung", "zu"];
 
 export function queueEntry(change) {
   const entry = {};
