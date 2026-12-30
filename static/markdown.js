@@ -81,6 +81,35 @@ function block(node) {
     return inline(node);
 }
 
+const ANM_MD_RE = /\[[^[\]\n]*\]/g;
+
+function markiereAnmerkungen(root) {
+  const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+  const nodes = [];
+  for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+    if (node.nodeValue.includes("[") && !node.parentElement?.closest("code, pre, a, .anm")) nodes.push(node);
+  }
+  for (const node of nodes) {
+    const text = node.nodeValue;
+    ANM_MD_RE.lastIndex = 0;
+    let m;
+    let last = 0;
+    const frag = document.createDocumentFragment();
+    while ((m = ANM_MD_RE.exec(text))) {
+      if (m.index > last) frag.append(text.slice(last, m.index));
+      const span = document.createElement("span");
+      span.className = "anm";
+      span.textContent = m[0];
+      frag.append(span);
+      last = m.index + m[0].length;
+    }
+    if (last) {
+      if (last < text.length) frag.append(text.slice(last));
+      node.replaceWith(frag);
+    }
+  }
+}
+
 export function markdownSetzen(ed, source, links = () => {}) {
   const text = String(source ?? "").replace(/\r\n?/g, "\n");
   const tokens = marked.lexer(text, { gfm: true });
@@ -105,6 +134,7 @@ export function markdownSetzen(ed, source, links = () => {}) {
     // Ein umgeschriebener Reader-Link muss beim Speichern wieder seinen Dateipfad bekommen.
     for (const a of node.querySelectorAll("a[href]")) a.dataset.mdHref = a.getAttribute("href");
     links(node);
+    markiereAnmerkungen(node);
     original.set(node, { raw: piece.raw, html: node.innerHTML });
   }
 }

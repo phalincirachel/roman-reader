@@ -51,6 +51,8 @@ const GRENZE_MINUTE = 50; // GitHub: höchstens 80 schreibende Anfragen je Minut
 const GRENZE_STUNDE = 400; // … und 500 je Stunde
 const AUFRAEUMEN_ABSTAND = 20 * 60000; // Erledigtes aus dem Zweig räumen, höchstens so oft
 const VERSIEGELT_TAGE = 7;
+const TIMEOUT_JSON = 12000; // kurze API-Antworten: bei hängender Mobilverbindung schneller neu versuchen
+const TIMEOUT_BLOB = 30000; // große Dateien (zkn3) und Schreibanfragen
 
 class GithubFehler extends Error {
   constructor(status, message, { zugang = false, warte = 0 } = {}) {
@@ -244,19 +246,29 @@ export function githubQuelle({ apiBase, test = false }) {
   }
 
   async function gh(path, options = {}) {
-    const controller = new AbortController();
-    // Auch der Antworttext kann hängen, nachdem die Kopfzeilen schon angekommen sind.
-    const timer = setTimeout(() => controller.abort(), 30000);
-    try {
-      return await ghAntwort(path, { ...options, signal: controller.signal });
-    } catch (err) {
-      if (err instanceof GithubFehler) throw err;
-      throw new GithubFehler(0, controller.signal.aborted
-        ? "GitHub antwortet zu lange nicht. Bitte noch einmal versuchen."
-        : "Keine Verbindung zu GitHub.");
-    } finally {
-      clearTimeout(timer);
+    const method = options.method || "GET";
+    const timeout = options.timeout ?? (options.bytes || method !== "GET" ? TIMEOUT_BLOB : TIMEOUT_JSON);
+    const versuche = method === "GET" && options.wiederholen !== false ? 2 : 1;
+    let letzter;
+    for (let v = 0; v < versuche; v += 1) {
+      const controller = new AbortController();
+      // Auch der Antworttext kann hängen, nachdem die Kopfzeilen schon angekommen sind.
+      const timer = setTimeout(() => controller.abort(), timeout);
+      try {
+        return await ghAntwort(path, { ...options, signal: controller.signal });
+      } catch (err) {
+        if (err instanceof GithubFehler) throw err;
+        letzter = new GithubFehler(0, controller.signal.aborted
+          ? "GitHub antwortet zu lange nicht. Bitte noch einmal versuchen."
+          : "Keine Verbindung zu GitHub.");
+        if (v + 1 >= versuche || navigator.onLine === false) throw letzter;
+        // Mobilfunkverbindungen hängen beim Aufwachen oft an einer alten Verbindung: ein frischer Versuch hilft meist sofort.
+        await new Promise((resolve) => setTimeout(resolve, 400));
+      } finally {
+        clearTimeout(timer);
+      }
     }
+    throw letzter;
   }
 
   async function ghAntwort(path, { method = "GET", body = null, accept = "application/vnd.github+json", bytes = false, signal } = {}) {
@@ -359,11 +371,15 @@ export function githubQuelle({ apiBase, test = false }) {
 
   /** Was zum Öffnen ohne Netz gebraucht wird (die Dateien selbst liegen im Zwischenspeicher). */
   function merkeStand() {
+    const rueck = JSON.stringify(s.rueckmeldung || {});
+    const eintraege = JSON.stringify(s.schlange.aenderungen || []);
     store.set("stand", {
       repo: repo(), kopf: s.kopf, zkn3Pfad: s.zkn3Pfad, zkn3Sha: s.zkn3Sha, zkn3Stand: s.zkn3Stand, rueckSha: s.rueckmeldungSha,
+      ...(rueck.length < 50000 ? { rueckmeldung: s.rueckmeldung } : {}),
       material: s.material.map(({ path, group, sha }) => ({ path, group, sha })),
       schlange: { kopf: s.schlange.kopf, baum: s.schlange.baum, datum: s.schlange.datum, fehlt: s.schlange.fehlt,
-        dateien: [...s.schlange.dateien], alt: [...s.schlange.alt] },
+        dateien: [...s.schlange.dateien], alt: [...s.schlange.alt],
+        ...(eintraege.length < 150000 ? { aenderungen: s.schlange.aenderungen } : {}) },
     });
   }
 
@@ -392,21 +408,27 @@ export function githubQuelle({ apiBase, test = false }) {
       throw new GithubFehler(-1, zkn3.length ? `Im Repository liegen mehrere .zkn3-Dateien (${zkn3.join(", ")}).` : "Im Repository liegt keine .zkn3-Datei.");
     }
     const zkn3Sha = files.get(zkn3[0]);
-    if (zkn3Sha !== s.zkn3Sha || !s.modell) {
-      s.modell = await leseZkn3(await blob(zkn3Sha), zkn3[0]);
+    const rueckSha = files.get(RUECKMELDUNG) || null;
+    const brauchtZkn3 = zkn3Sha !== s.zkn3Sha || !s.modell;
+    const brauchtRueck = rueckSha !== s.rueckmeldungSha;
+    const [zkn3Bytes, zkn3Stand, rueckBytes] = await Promise.all([
+      brauchtZkn3 ? blob(zkn3Sha) : null,
+      // Stand des Romans = letzter Commit, der die zkn3 geändert hat (nicht etwa eine Änderung am Programm)
+      brauchtZkn3
+        ? gh(`/repos/${repo()}/commits?path=${encodeURIComponent(zkn3[0])}&sha=${kopf.sha}&per_page=1`)
+            .then(([last]) => ({ datum: last?.commit?.committer?.date || kopf.datum, nachricht: last?.commit?.message || kopf.nachricht }))
+            .catch(() => ({ datum: kopf.datum, nachricht: kopf.nachricht }))
+        : null,
+      brauchtRueck && rueckSha ? blob(rueckSha) : null,
+    ]);
+    if (brauchtZkn3) {
+      s.modell = await leseZkn3(zkn3Bytes, zkn3[0]);
       s.zkn3Sha = zkn3Sha;
       s.zkn3Pfad = zkn3[0];
-      // Stand des Romans = letzter Commit, der die zkn3 geändert hat (nicht etwa eine Änderung am Programm)
-      try {
-        const [last] = await gh(`/repos/${repo()}/commits?path=${encodeURIComponent(zkn3[0])}&sha=${kopf.sha}&per_page=1`);
-        s.zkn3Stand = { datum: last?.commit?.committer?.date || kopf.datum, nachricht: last?.commit?.message || kopf.nachricht };
-      } catch {
-        s.zkn3Stand = { datum: kopf.datum, nachricht: kopf.nachricht };
-      }
+      s.zkn3Stand = zkn3Stand;
     }
-    const rueckSha = files.get(RUECKMELDUNG) || null;
-    if (rueckSha !== s.rueckmeldungSha) {
-      s.rueckmeldung = rueckSha ? leseRueckmeldung(await blob(rueckSha)) : {};
+    if (brauchtRueck) {
+      s.rueckmeldung = rueckBytes ? leseRueckmeldung(rueckBytes) : {};
       s.rueckmeldungSha = rueckSha;
     }
     s.kopf = kopf;
@@ -479,21 +501,43 @@ export function githubQuelle({ apiBase, test = false }) {
   async function ladeOhneNetz(fehler) {
     const alt = store.get("stand", null);
     if (!alt?.zkn3Sha || alt.repo !== repo()) throw fehler;
+    const hatteModell = Boolean(s.modell);
     try {
-      if (!s.modell) {
-        s.modell = await leseZkn3(await blob(alt.zkn3Sha, { nurHier: true }), alt.zkn3Pfad);
+      let modell = s.modell;
+      let rueckmeldung = s.rueckmeldung;
+      if (!modell) {
+        modell = await leseZkn3(await blob(alt.zkn3Sha, { nurHier: true }), alt.zkn3Pfad);
+        if (alt.rueckSha) {
+          try {
+            rueckmeldung = leseRueckmeldung(await blob(alt.rueckSha, { nurHier: true }));
+          } catch (err) {
+            if (alt.rueckmeldung && typeof alt.rueckmeldung === "object") rueckmeldung = alt.rueckmeldung;
+            else throw err;
+          }
+        } else {
+          rueckmeldung = {};
+        }
+      }
+      const q = alt.schlange || {};
+      const dateien = new Map(q.dateien || []);
+      let aenderungen;
+      try {
+        ({ aenderungen } = await leseEintraege(dateien, { nurHier: true }));
+      } catch (err) {
+        if (Array.isArray(q.aenderungen)) aenderungen = q.aenderungen;
+        else throw err;
+      }
+      if (!hatteModell) {
+        s.modell = modell;
         s.zkn3Sha = alt.zkn3Sha;
         s.zkn3Pfad = alt.zkn3Pfad;
         s.zkn3Stand = alt.zkn3Stand;
         s.kopf = alt.kopf;
         if (alt.kopf?.sha) s.bekannteKoepfe.add(alt.kopf.sha);
         s.rueckmeldungSha = alt.rueckSha;
-        s.rueckmeldung = alt.rueckSha ? leseRueckmeldung(await blob(alt.rueckSha, { nurHier: true })) : {};
+        s.rueckmeldung = rueckmeldung;
         s.material = alt.material || [];
       }
-      const q = alt.schlange || {};
-      const dateien = new Map(q.dateien || []);
-      const { aenderungen } = await leseEintraege(dateien, { nurHier: true });
       setzeSchlange({ kopf: q.kopf || null, baum: q.baum || null, datum: q.datum || null, dateien, alt: new Set(q.alt || []),
         aenderungen, fehlt: Boolean(q.fehlt) });
     } catch (err) {
@@ -513,8 +557,9 @@ export function githubQuelle({ apiBase, test = false }) {
           // Beim ersten Öffnen oder unvollständigem Speicher aus dem Netz laden.
         }
         try {
-          await ladeStand(await ladeKopf());
-          setzeSchlange(await holeSchlange());
+          const [kopf, schlange] = await Promise.all([ladeKopf(), holeSchlange()]);
+          await ladeStand(kopf);
+          setzeSchlange(schlange);
           s.offline = false;
           s.ohneNetz = false;
           merkeStand();
@@ -548,20 +593,32 @@ export function githubQuelle({ apiBase, test = false }) {
     const zweige = await gh(`/repos/${repo()}/branches?per_page=100`);
     const kopfVon = (name) => (Array.isArray(zweige) ? zweige.find((b) => b.name === name)?.commit?.sha : null) || null;
     const haupt = kopfVon(s.zugang.zweig || "main");
-    if (!haupt || (haupt !== s.kopf?.sha && !s.bekannteKoepfe.has(haupt))) {
-      const kopf = await ladeKopf();
-      if (kopf.sha !== s.kopf?.sha && !s.bekannteKoepfe.has(kopf.sha)) await ladeStand(kopf);
-    }
     const unterwegs = kopfVon(ZWEIG);
-    if (unterwegs ? unterwegs !== s.schlange.kopf || s.schlange.fehlt : !s.schlange.fehlt) {
-      if (setzeSchlange(await holeSchlange())) s.fremd += 1;
+    const hauptNeu = !haupt || (haupt !== s.kopf?.sha && !s.bekannteKoepfe.has(haupt));
+    const schlangeNeu = unterwegs ? unterwegs !== s.schlange.kopf || s.schlange.fehlt : !s.schlange.fehlt;
+    let geaendert = false;
+    const bisher = s.schlange;
+    const [kopf, neueSchlange] = await Promise.all([
+      hauptNeu ? ladeKopf() : null,
+      schlangeNeu ? holeSchlange() : null,
+    ]);
+    if (kopf && kopf.sha !== s.kopf?.sha && !s.bekannteKoepfe.has(kopf.sha)) {
+      await ladeStand(kopf);
+      geaendert = true;
+    }
+    // Wurde inzwischen selbst etwas hochgeladen, ist das Gelesene älter als der eigene Stand und würde die eigene
+    // Änderung kurz verschwinden lassen: dann gilt es nicht, das nächste Nachsehen liest neu.
+    if (neueSchlange && s.schlange === bisher) {
+      if (setzeSchlange(neueSchlange)) s.fremd += 1;
+      geaendert = true;
     }
     const warOhne = s.offline;
     s.offline = false;
     s.ohneNetz = false;
     s.prueft = false;
     merkeStand();
-    if (warOhne) aufraeumenCache();
+    // Alte zkn3-Fassungen (mehrere MB) auch im laufenden Betrieb wegräumen, sonst läuft der Handyspeicher über.
+    if (warOhne || geaendert) aufraeumenCache();
     if (s.lokal.length) planeHochladen();
     if (aufraeumenFaellig()) nacheinander(aufraeumenLauf);
   }
@@ -721,16 +778,22 @@ export function githubQuelle({ apiBase, test = false }) {
 
   /** Nach dem Hochladen: was jetzt im Zweig liegt (ohne ihn neu zu lesen). */
   async function uebernehme(neu, weg, { kopf, baum, vorherKopf }) {
+    // Erst alles, was dauert – danach in einem Zug auf den Stand anwenden, der dann gilt (nachsehen kann ihn
+    // inzwischen erneuert haben)
+    const shas = new Map();
+    for (const item of neu) {
+      const bytes = new TextEncoder().encode(item.text);
+      const sha = await gitBlobSha(bytes);
+      shas.set(item.path, sha);
+      await cacheAblegen(sha, bytes); // erst ablegen, dann Stand merken (auch ohne Netz wieder zu öffnen)
+    }
     const dateien = new Map(s.schlange.dateien);
     for (const p of weg) dateien.delete(p);
     const wegIds = new Set(weg.map((p) => p.slice(ORDNER.length + 1, -5)));
     let aenderungen = s.schlange.aenderungen.filter((e) => !wegIds.has(e.id));
     const alt = new Set(s.schlange.alt);
     for (const item of neu) {
-      const bytes = new TextEncoder().encode(item.text);
-      const sha = await gitBlobSha(bytes);
-      dateien.set(item.path, sha);
-      cacheAblegen(sha, bytes); // auch ohne Netz wieder zu öffnen
+      dateien.set(item.path, shas.get(item.path));
       if (item.path === ALTE_DATEI) {
         const bleibt = new Set(parseQueue(item.text).map((e) => e.id));
         aenderungen = aenderungen.filter((e) => !alt.has(e.id) || bleibt.has(e.id));
@@ -830,9 +893,9 @@ export function githubQuelle({ apiBase, test = false }) {
         return;
       } catch (err) {
         if (err.status === 422 && /sha/i.test(err.message)) {
-          // Die Datei gibt es schon (etwa beim Schließen der Seite hochgeladen): sie ist angekommen
-          s.schlange.kopf = null;
-          s.eigene.add(neu[0].entry.id);
+          // Die Datei gibt es schon (etwa beim Schließen der Seite hochgeladen): sie ist angekommen und zählt
+          // ab sofort mit (sonst fehlte die Änderung im Text, bis das nächste Nachsehen den Zweig neu liest)
+          await uebernehme(neu, [], { kopf: null, baum: s.schlange.baum, vorherKopf: "anders" });
           return;
         }
         if (err.status === 404 || err.status === 422) {

@@ -19,6 +19,7 @@ export const MATERIAL_GROUPS = [
   ["Pläne", ["plan*.md"]],
   ["Gedanken", ["Gedanken*.md"]],
   ["Weiteres", ["vorschlag*.md", "modemsettings.md"]],
+  ["Karte", ["Karte.jsonl"]], // Figuren, Konflikte, Plotpunkte: eigene Ansicht (karte.js)
 ];
 const MATERIAL_EXCLUDE = new Set(["charaktere/readme.md"]);
 

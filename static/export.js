@@ -11,8 +11,8 @@ export const EXPORT_ART = "roman-export";
 const DATEN_RE = /<script type="application\/json" id="roman-export">([\s\S]*?)<\/script>/;
 
 const STIL = `
-:root{--bg:#f7f5f0;--surface:#fff;--ink:#1e1c19;--muted:#6a645b;--line:#e2ddd2;--accent:#2b4a86;--anm:#8a6a2e}
-@media (prefers-color-scheme: dark){:root{--bg:#191816;--surface:#22201d;--ink:#ece7de;--muted:#a59e92;--line:#3a3731;--accent:#8fb0f2;--anm:#c9a96a}}
+:root{--bg:#f7f5f0;--surface:#fff;--ink:#1e1c19;--muted:#6a645b;--line:#e2ddd2;--accent:#2b4a86;--anm:#2f6fdb}
+@media (prefers-color-scheme: dark){:root{--bg:#191816;--surface:#22201d;--ink:#ece7de;--muted:#a59e92;--line:#3a3731;--accent:#8fb0f2;--anm:#78aaff}}
 *{box-sizing:border-box}
 body{margin:0;background:var(--bg);color:var(--ink);font-family:system-ui,"Segoe UI",Roboto,Arial,sans-serif;line-height:1.5}
 main{max-width:50rem;margin:0 auto;padding:1rem}

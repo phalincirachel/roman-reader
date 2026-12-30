@@ -15,7 +15,17 @@
     doc.replaceChildren(p);
   }
   const timer = setTimeout(() => hinweis("Das Laden dauert ungewöhnlich lange. Bereits gespeicherte Texte bleiben auf diesem Gerät erhalten."), 45000);
-  import("./reader.js").then((reader) => reader.bereit).catch((err) => {
+  import("./reader.js").catch((err) => {
+    try {
+      const zuletzt = Number(sessionStorage.getItem("roman.startNeu") || 0);
+      if (Date.now() - zuletzt > 15000) {
+        sessionStorage.setItem("roman.startNeu", String(Date.now()));
+        location.reload();
+        return new Promise(() => {});
+      }
+    } catch { /* ohne sessionStorage direkt melden */ }
+    throw err;
+  }).then((reader) => reader.bereit).catch((err) => {
     hinweis(`Der Reader konnte nicht starten: ${err.message || "Die Programmdateien sind nicht erreichbar."}`);
   }).finally(() => clearTimeout(timer));
 })();

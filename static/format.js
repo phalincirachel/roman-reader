@@ -203,7 +203,8 @@ export function zusammensetzen(stuecke) {
 
 // ------------------------------------------------------------------ Anzeige
 
-const ANM_RE = /\[[^[\]\n]*\]/g;
+// Text in [eckigen Klammern] – auch über einfache Zeilenumbrüche im selben Absatz, nie über Leerzeilen.
+const ANM_RE = /\[(?:[^[\]\n]|\n(?!\n))*\]/g;
 const SICHERE_FARBE = /^(#[0-9a-f]{3,8}|[a-z]{3,20})$/i;
 
 /**

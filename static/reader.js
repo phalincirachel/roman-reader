@@ -18,6 +18,8 @@ import { kindOf } from "./zkn3.js";
 import { FARBEN, OHNE_FARBE, auswahlFormatieren, domLesen, feldHtml, klartext, zerlege, zusammensetzen } from "./format.js";
 import { exportHtml, exportName, leseExport } from "./export.js";
 import { Verlauf, anwenden, schrittVon, textDiff } from "./verlauf.js";
+import { karteEinrichten } from "./karte.js";
+import { KARTE_DATEI, karteMarkdown, unterschied } from "./karte-daten.js";
 
 const $ = (sel, root = document) => root.querySelector(sel);
 const $$ = (sel, root = document) => [...root.querySelectorAll(sel)];
@@ -32,6 +34,7 @@ const searchInput = $("#suche");
 const leiste = $("#schreibleiste");
 
 let quelle = null; // Laptop-Dienst oder GitHub (daten.js)
+let karte = null; // die Ansicht „Karte“ (karte.js), beim Start eingerichtet
 let toastTimer = null;
 let pollTimer = null;
 let saveTimer = null;
@@ -69,10 +72,16 @@ const store = {
   },
 };
 
+const gespeicherteEinstellungen = store.get("einstellungen", null);
 const settings = Object.assign(
-  { szenen: false, anm: true, nummern: false, inhaltOffen: null },
-  store.get("einstellungen", {}),
+  { szenen: true, anm: true, nummern: false, inhaltOffen: null, szenenStandard: 1 },
+  gespeicherteEinstellungen || {},
 );
+if (gespeicherteEinstellungen && !gespeicherteEinstellungen.szenenStandard) {
+  settings.szenen = true;
+  settings.szenenStandard = 1;
+  store.set("einstellungen", settings);
+}
 
 function saveSettings() {
   store.set("einstellungen", settings);
@@ -87,13 +96,16 @@ function wideScreen() {
   return window.innerWidth >= 1100;
 }
 
+/** Liegt das Inhaltsverzeichnis über der Seite (schmale Fenster, Karte) statt daneben? */
+const tocSchwebt = () => !wideScreen() || state.view?.mode === "karte";
+
 // Handy (schmaler Bildschirm): eine Zeile oben, der Rest im Menü „⋯“, die Schreibleiste unten
 const handyAnsicht = window.matchMedia("(max-width: 640px)");
 const istHandy = () => handyAnsicht.matches;
 let tocSchmalOffen = false; // in schmalen Fenstern liegt das Inhaltsverzeichnis über dem Text: anfangs zu
 
 function tocOpen() {
-  return wideScreen() ? (settings.inhaltOffen ?? true) : tocSchmalOffen;
+  return tocSchwebt() ? tocSchmalOffen : (settings.inhaltOffen ?? true);
 }
 
 function applySettings() {
@@ -107,7 +119,7 @@ function applySettings() {
 }
 
 function setTocOpen(open) {
-  if (wideScreen()) {
+  if (!tocSchwebt()) {
     settings.inhaltOffen = open;
     saveSettings();
   } else {
@@ -126,7 +138,7 @@ function inhaltWischen() {
   document.addEventListener("touchstart", (event) => {
     geste = null;
     const target = event.target;
-    if (event.defaultPrevented || wideScreen() || event.touches.length !== 1 || !state.book || hatAuswahl()
+    if (event.defaultPrevented || wideScreen() || state.view?.mode === "karte" || event.touches.length !== 1 || !state.book || hatAuswahl()
         || !insp.hidden || !$("#menu").hidden
         || !target.closest?.("#doc, #inhalt")
         || target.closest("button:not(.nptitle), input, textarea, select, summary, [role=button]")
@@ -439,8 +451,9 @@ function buildToc() {
     parts.push(`<div class="toc-jahr trenner"><div class="nptitle">Arbeitszettel</div><ol>${extras.map(({ id, title }) =>
       `<li><a class="toc-e" href="#zettel/${escapeHtml(id)}" data-extra="${escapeHtml(id)}">${escapeHtml(title || "Zettel " + id)}</a></li>`).join("")}</ol></div>`);
   }
-  if (state.material.length) {
-    parts.push(`<div class="toc-jahr trenner"><div class="nptitle">Material</div><ol>${state.material.map((m) =>
+  const material = state.material.filter((m) => m.path !== KARTE_DATEI); // die Karte hat ihren eigenen Knopf
+  if (material.length) {
+    parts.push(`<div class="toc-jahr trenner"><div class="nptitle">Material</div><ol>${material.map((m) =>
       `<li><a class="toc-e" href="#material/${escapeHtml(m.path)}" data-path="${escapeHtml(m.path)}">${escapeHtml(m.title)}</a></li>`).join("")}</ol></div>`);
   }
   endDrag();
@@ -489,8 +502,11 @@ tocEl.addEventListener("click", (event) => {
   if (link.dataset.id && state.view?.mode === "gesamt") {
     event.preventDefault();
     go(`gesamt/${link.dataset.id}`);
+  } else if (link.dataset.id && state.view?.mode === "karte") {
+    event.preventDefault();
+    go(`karte/${link.dataset.id}`);
   }
-  if (!wideScreen()) setTocOpen(false); // in schmalen Fenstern liegt es über dem Text
+  if (tocSchwebt()) setTocOpen(false); // in schmalen Fenstern liegt es über dem Text
 });
 
 // ------------------------------------------------------------------ Navigation
@@ -500,7 +516,8 @@ function parseHash() {
   const [mode, ...rest] = raw.split("/");
   const arg = rest.join("/");
   if ((mode === "kapitel" || mode === "zettel") && arg) return { mode, id: arg };
-  if (mode === "gesamt") return { mode, id: arg || null };
+  if (mode === "gesamt" || mode === "karte") return { mode, id: arg || null };
+  if (mode === "material" && arg === KARTE_DATEI) return { mode: "karte", id: null };
   if (mode === "material" && arg) return { mode, path: arg };
   return null;
 }
@@ -521,7 +538,7 @@ async function route() {
     target = { mode: saved?.mode === "gesamt" ? "gesamt" : "kapitel", id };
     history.replaceState(null, "", `#${target.mode}/${target.id}`);
   }
-  const first = !state.view;
+  const first = !state.view || state.view.mode === "karte"; // auch aus der Karte zurück an die alte Stelle
   versteckeLeiste();
   if (target.mode === "kapitel") {
     showChapter(target.id, { restore: first && saved?.mode === "kapitel" && saved.id === target.id ? saved.scroll : null });
@@ -531,10 +548,32 @@ async function route() {
     await showMaterial(target.path);
   } else if (target.mode === "zettel") {
     await showZettel(target.id);
+  } else if (target.mode === "karte") {
+    await showKarte(target.id);
   }
 }
 
+/** Die Karte zeigen, beim Kapitel `id` aufgeschlagen (sonst dort, wo sie zuletzt stand). */
+async function showKarte(id) {
+  setView("karte");
+  state.view = { mode: "karte", id: id && state.entriesById.has(String(id)) ? String(id) : null };
+  doc.innerHTML = "";
+  updatePlace(null, "Karte");
+  tocSchmalOffen = false;
+  applySettings();
+  markCurrent(state.view.id);
+  await karte.oeffnen(state.view.id);
+}
+
 function setView(mode) {
+  document.body.classList.toggle("karte-an", mode === "karte");
+  $("#btn-karte").setAttribute("aria-pressed", String(mode === "karte"));
+  if (mode !== "karte" && karte?.aktiv) {
+    karte.schliessen();
+    if (searchInput.value) searchInput.value = "";
+    state.view = null; // das Inhaltsverzeichnis steht wieder neben dem Text
+    applySettings();
+  }
   $$("#views button").forEach((b) => b.setAttribute("aria-pressed", String(b.dataset.view === mode)));
   $("#vor").disabled = mode !== "kapitel";
   $("#weiter").disabled = mode !== "kapitel";
@@ -1189,6 +1228,8 @@ function sitzungText(entry, feld) {
   return s ? s.jetzt : null;
 }
 
+const kanonischeBasis = (feld, text) => (feld === "content" ? zusammensetzen(zerlege(text)) : text);
+
 function startSitzung(ed, { ausDemZettel = false } = {}) {
   const block = ed.closest(".blk");
   const entry = containerEntry(ed);
@@ -1202,8 +1243,8 @@ function startSitzung(ed, { ausDemZettel = false } = {}) {
     return vorhanden;
   }
   const raw = fieldText(entry, feld);
-  // basis: derselbe Stand, wie der Browser ihn zurückliest (sonst – wenn schon getippt wurde – der Zettel)
-  const basis = feld === "title" || ausDemZettel ? raw : edText(ed);
+  // basis: derselbe Stand, wie der Browser ihn zurückliest (sonst – wenn schon getippt wurde – die kanonische Fassung des Zettels)
+  const basis = feld === "title" ? raw : ausDemZettel ? kanonischeBasis(feld, raw) : edText(ed);
   const s = { key, id: uid(), zettel: entry.id, feld, raw, basis, ursprung: raw, jetzt: feld === "title" ? raw : basis,
     titel: entry.title, sent: false, letzte: null, gesendet: null, aktiv: true, ed, zustand: null, meldung: "", versuche: 0 };
   sitzungen.set(key, s);
@@ -1237,13 +1278,14 @@ function zeigeUngesichert() {
   const el = $("#ungesichert");
   const offen = [...sitzungen.values()].filter((s) => s.zustand === "nichtGespeichert" || s.zustand === "konflikt");
   const material = [...materialSitzungen.values()].filter((s) => s.versuche || s.konflikt);
-  const n = offen.length + material.length;
+  const inKarte = karte?.stand === "fehlt" ? 1 : 0;
+  const n = offen.length + material.length + inKarte;
   if (!n) {
     el.hidden = true;
     el.textContent = "";
   } else {
     const konflikt = offen.some((s) => s.zustand === "konflikt") || material.some((s) => s.konflikt);
-    const ziel = offen[0] ? `#kapitel/${encodeURIComponent(offen[0].zettel)}` : `#material/${escapeHtml(material[0].datei)}`;
+    const ziel = offen[0] ? `#kapitel/${encodeURIComponent(offen[0].zettel)}` : material[0] ? `#material/${escapeHtml(material[0].datei)}` : "#karte";
     el.innerHTML = `<a href="${ziel}">⚠ ${n === 1 ? "Ein Text ist" : `${n} Texte sind`} noch nicht gespeichert`
       + `${konflikt ? " (Konflikt – bitte entscheiden)" : ` – ${escapeHtml(quelle?.texte?.nichtErreichbar || "keine Verbindung")}`}. Dein Text bleibt im Feld.</a>`;
     el.hidden = false;
@@ -1299,7 +1341,7 @@ function senden(session, change, fertig) {
 /** Dieselbe Eingabe läuft weiter, aber was bisher gesendet wurde, ist schon eingespielt: von dort aus rechnen. */
 function neuAnsetzen(s, serverText, gesendet) {
   s.raw = serverText;
-  s.basis = gesendet ?? s.basis;
+  s.basis = gesendet ?? kanonischeBasis(s.feld, serverText);
   s.id = uid();
   s.letzte = null;
   s.sent = false;
@@ -1316,6 +1358,7 @@ function abschliessen(s) {
   if (ed && ed._sitzung === s) delete ed._sitzung;
   zeigeUngesichert();
   if (ed) setTimeout(() => nachEingabe(ed), 0);
+  pruefeUpdate();
 }
 
 function planeWiederholung(s) {
@@ -1430,7 +1473,7 @@ function durchsetzen(s) {
   const entry = entryById(s.zettel);
   const server = s.konfliktText ?? (entry ? fieldText(entry, s.feld) : null);
   if (server === null) return;
-  neuAnsetzen(s, server, server);
+  neuAnsetzen(s, server, kanonischeBasis(s.feld, server));
   zustand(s, null);
   save(s, !s.aktiv);
 }
@@ -1447,11 +1490,14 @@ function verwirfSitzung(s) {
   return true;
 }
 
+let wartendeRettung = null;
+
 /** Beim Öffnen: Rettungskopien von früher wieder in ihre Felder bringen und speichern. */
-async function rettungEinspielen() {
+async function rettungEinspielen({ spaeterSenden = false } = {}) {
   const alle = rettung.alle();
   let wieder = 0;
   const material = [];
+  const offen = [];
   for (const [key, r] of Object.entries(alle)) {
     if (r.art === "datei") {
       material.push(r);
@@ -1478,19 +1524,55 @@ async function rettungEinspielen() {
       rettung.loeschen(key); // ist schon gespeichert
       continue;
     }
-    const s = { key, id: r.sitzung || uid(), zettel: String(r.zettel), feld: r.feld, raw: r.raw, basis: r.basis ?? r.raw,
+    const s = { key, id: r.sitzung || uid(), zettel: String(r.zettel), feld: r.feld, raw: r.raw, basis: r.basis ?? kanonischeBasis(r.feld, r.raw),
       ursprung: r.raw, jetzt: r.jetzt, titel: r.titel || entry.title, sent: false, letzte: null, gesendet: null, aktiv: false,
       ed: null, zustand: null, meldung: "", versuche: 0 };
     sitzungen.set(key, s);
     if (r.feld === "misc") state.openMisc.add(String(r.zettel));
     wieder += 1;
-    save(s, true);
+    if (spaeterSenden) offen.push(s);
+    else save(s, true);
+  }
+  if (spaeterSenden && (offen.length || material.length)) {
+    wartendeRettung = { felder: offen, material };
+    return;
   }
   if (wieder) {
     toast(`${wieder === 1 ? "Ein nicht gespeicherter Text" : `${wieder} nicht gespeicherte Texte`} wiederhergestellt`,
       "Er steht wieder im Feld und wird jetzt gespeichert.", 9000);
   }
   for (const r of material) materialRettung(r);
+}
+
+/** Nach dem ersten GitHub-Abgleich beim Wiederöffnen: nur noch wirklich fehlende Rettungskopien senden. */
+async function rettungNachholen() {
+  const plan = wartendeRettung;
+  if (!plan) return;
+  wartendeRettung = null;
+  let gesendet = 0;
+  for (const s of plan.felder) {
+    if (s.erledigt) continue;
+    const entry = entryById(s.zettel);
+    if (entry && gleicherText(fieldText(entry, s.feld), s.jetzt, s.feld)) {
+      abschliessen(s);
+      continue;
+    }
+    gesendet += 1;
+    save(s, true);
+  }
+  if (gesendet) {
+    toast(`${gesendet === 1 ? "Ein nicht gespeicherter Text" : `${gesendet} nicht gespeicherte Texte`} wiederhergestellt`,
+      "Er steht wieder im Feld und wird jetzt gespeichert.", 9000);
+  }
+  for (const r of plan.material) {
+    try {
+      if (typeof r.jetzt === "string" && (await quelle.materialText(r.datei)) === r.jetzt) {
+        rettung.loeschen(r.key);
+        continue;
+      }
+    } catch { /* nicht lesbar: normal einspielen */ }
+    await materialRettung(r);
+  }
 }
 
 const ohneRandZeilen = (t) => String(t ?? "").replace(/^(?:[ \t]*\n)+/, "").replace(/(?:\n[ \t]*)+$/, "");
@@ -1712,6 +1794,7 @@ window.addEventListener("pagehide", () => {
     const change = zeilenAenderung(s.vorher, s.vorher, edText(s.ed));
     if (change && !s.promise && !s.konflikt) quelle?.materialVerlassen?.({ datei: s.datei, sitzung: s.id, ...change });
   }
+  karte?.verlassen();
   quelle?.fensterZu?.();
 });
 
@@ -1959,6 +2042,7 @@ function schrittAbschliessen() {
 function schrittName(schritt) {
   if (!schritt) return "";
   if (schritt.art === "datei") return `Material „${schritt.titel || schritt.datei}“`;
+  if (schritt.art === "karte") return `Karte „${schritt.titel}“`;
   return `${FELD_NAMEN[schritt.feld] || "Text"} in „${schritt.titel || `Zettel ${schritt.zettel}`}“`;
 }
 
@@ -2103,6 +2187,14 @@ async function materialSchritt(schritt, zurueck) {
   return null;
 }
 
+async function karteSchritt(schritt, zurueck) {
+  if (state.view?.mode !== "karte") {
+    history.pushState(null, "", "#karte");
+    await showKarte(null);
+  }
+  return karte.schritt(schritt, zurueck);
+}
+
 // Mehrmals schnell hintereinander geklickt: jeder Klick ist ein Schritt, der Reihe nach
 let verlaufKette = Promise.resolve();
 
@@ -2123,7 +2215,8 @@ async function verlaufSchritt(zurueck) {
     }
     let problem;
     try {
-      problem = schritt.art === "datei" ? await materialSchritt(schritt, zurueck) : await feldSchritt(schritt, zurueck);
+      problem = schritt.art === "karte" ? await karteSchritt(schritt, zurueck)
+        : schritt.art === "datei" ? await materialSchritt(schritt, zurueck) : await feldSchritt(schritt, zurueck);
     } catch (err) {
       problem = err.message;
     }
@@ -2182,6 +2275,10 @@ searchInput.addEventListener("search", () => { if (!searchInput.value) clearSear
 
 function runSearch(raw) {
   const term = raw.trim();
+  if (state.view?.mode === "karte") {
+    karte.suche(term);
+    return;
+  }
   if (term.length < 2) {
     toast("Bitte mindestens zwei Zeichen eingeben.");
     return;
@@ -2252,6 +2349,7 @@ function removeMarks() {
 
 function clearSearch() {
   searchInput.value = "";
+  if (state.view?.mode === "karte") karte.suche("");
   if (!state.term) return;
   state.term = "";
   state.wholeKey = null;
@@ -2297,9 +2395,10 @@ function changeWo(change) {
 
 function changeItem(change, actions) {
   const when = change.eingespielt || change.geaendert || change.erstellt;
+  const text = change.datei === KARTE_DATEI ? unterschied(change.vorher, change.nachher, karte?.saetze || [], state.book?.entries || []) : change;
   const buttons = actions.map(([action, label]) => `<button class="tb" data-aktion="${action}" data-id="${escapeHtml(change.id)}">${label}</button>`).join("");
   return `<li><div class="wo">${escapeHtml(formatDate(when))}${herkunftVon(change)} · ${changeWo(change)}${change.grund ? ` · ${escapeHtml(change.grund)}` : ""}</div>`
-    + `<span class="vorher">${escapeHtml(change.vorher || "")}</span><span class="nachher">${escapeHtml(change.nachher || "(gelöscht)")}</span>${buttons}</li>`;
+    + `<span class="vorher">${escapeHtml(text.vorher || "")}</span><span class="nachher">${escapeHtml(text.nachher || "(gelöscht)")}</span>${buttons}</li>`;
 }
 
 /** Kurz: wann, woher, wo – für lange Listen (was auf den Laptop wartet). */
@@ -2497,6 +2596,7 @@ function materialAbschliessen(s) {
     }
     nummernBald(s.ed.closest('.blk'));
   }
+  pruefeUpdate();
 }
 
 async function materialFertig(ed) {
@@ -2604,6 +2704,7 @@ async function materialRettung(r) {
     const s = { id: r.sitzung || uid(), datei: r.datei, vorher: r.raw, ed, versuche: 0 };
     ed._material = s;
     materialSitzungen.set(r.datei, s);
+    if (state.view?.mode === 'material' && state.view.path === r.datei) zeigeMaterial(r.datei);
     await materialFertig(ed);
     return;
   }
@@ -2727,9 +2828,10 @@ function statusArt() {
   const git = state.git;
   const github = quelle?.modus === "github";
   const sitz = [...sitzungen.values()];
-  const nichtGespeichert = sitz.filter((s) => s.zustand === "nichtGespeichert").length + [...materialSitzungen.values()].filter((s) => s.versuche && !s.konflikt).length;
+  const nichtGespeichert = sitz.filter((s) => s.zustand === "nichtGespeichert").length + [...materialSitzungen.values()].filter((s) => s.versuche && !s.konflikt).length + (karte?.stand === "fehlt" ? 1 : 0);
   const konflikte = sitz.filter((s) => s.zustand === "konflikt").length + [...materialSitzungen.values()].filter((s) => s.konflikt).length;
-  const tippt = sitz.some((s) => s.zustand === "ungespeichert" || s.zustand === "speichert") || [...materialSitzungen.values()].some((s) => s.promise || edText(s.ed) !== s.vorher);
+  const tippt = sitz.some((s) => s.zustand === "ungespeichert" || s.zustand === "speichert") || [...materialSitzungen.values()].some((s) => s.promise || edText(s.ed) !== s.vorher)
+    || karte?.stand === "offen";
   const n = (count, one, many) => `${count} ${count === 1 ? one : many}`;
   if (!github && !state.online) {
     return { art: "problem", text: "Dienst antwortet nicht",
@@ -2801,7 +2903,7 @@ async function sichern() {
   zeigeStatus();
   try {
     // Was eben noch im Feld stand (der Klick hat die Eingabe beendet), erst fertig speichern
-    await Promise.all([...sitzungen.values()].map((s) => s.chain).filter(Boolean));
+    await Promise.all([...[...sitzungen.values()].map((s) => s.chain).filter(Boolean), karte?.speichern()]);
     const result = await quelle.sichern();
     if (result.git) state.git = result.git;
     if (!result.ok) toast(result.message, result.detail || "", 10000);
@@ -2873,9 +2975,15 @@ async function pollEinmal() {
     }
     // Neuer Stand von anderswo: in die offene Seite einsetzen – auch während hier geschrieben wird
     const stand = status.stand || status.version;
-    if (stand && state.book && stand !== state.version) await auffrischen();
+    if (stand && state.book && stand !== state.version) {
+      await auffrischen();
+      karte?.kapitelNeu();
+    }
     else if (state.felderOffen.size || state.strukturOffen) nachholen();
     await materialAuffrischen();
+    await karte?.pruefen();
+    await rettungNachholen();
+    pruefeUpdate();
   } catch (err) {
     if (err?.zugang) {
       zeigeEinrichtung(err.message);
@@ -2884,6 +2992,7 @@ async function pollEinmal() {
     if (state.online) toast(...quelle.texte.offline, 8000);
     state.online = false;
     zeigeStatus();
+    await rettungNachholen();
   }
   schedulePoll();
 }
@@ -2910,14 +3019,67 @@ document.addEventListener("visibilitychange", () => {
   // Unterwegs endet eine Eingabe, wenn die Seite in den Hintergrund geht (Deckel zu, andere App): dann wird hochgeladen.
   if (document.hidden) schrittAbschliessen();
   if (document.hidden && quelle.modus === "github") document.activeElement?.closest?.(".ed")?.blur();
-  if (!document.hidden) poll();
-  else schedulePoll();
+  if (!document.hidden) {
+    poll();
+    sucheUpdate();
+  } else schedulePoll();
 });
 
 // Zurück in dieses Fenster (etwa vom Handy wieder ans Chromebook): gleich nachsehen
 window.addEventListener("focus", () => {
-  if (quelle && state.book && !document.hidden) poll();
+  if (quelle && state.book && !document.hidden) {
+    poll();
+    sucheUpdate();
+  }
 });
+
+// ------------------------------------------------------------------ Service Worker: Updates zeitnah übernehmen
+// Neue Fassungen des Readers (z. B. Kategorien links, Standardeinstellungen) lädt sw.js im Hintergrund.
+// Sobald eine neue Fassung vollständig geladen und aktiv ist, wechselt die Seite – sobald niemand
+// schreibt und nichts ungespeichert ist – selbst auf die neue Fassung, ohne ein zweites manuelles Laden.
+
+let swReg = null;
+let letzterUpdateCheck = 0;
+let updateBereit = false;
+let updateLaedt = false;
+
+function beschaeftigt() {
+  return Boolean(document.activeElement?.closest?.("#doc .ed"))
+    || state.saving > 0 || sitzungen.size > 0 || materialSitzungen.size > 0
+    || karte?.beschaeftigt || state.sichernLaeuft || !insp.hidden || document.body.dataset.einrichten === "1"
+    || Boolean(state.git?.changeCount);
+}
+
+function pruefeUpdate() {
+  if (!updateBereit || updateLaedt || beschaeftigt()) return;
+  updateLaedt = true;
+  const pos = capturePosition();
+  if (pos) store.set("position", pos);
+  location.reload();
+}
+
+function sucheUpdate(erzwingen = false) {
+  if (!swReg || navigator.onLine === false) return;
+  const now = Date.now();
+  if (!erzwingen && now - letzterUpdateCheck < 180000) return;
+  letzterUpdateCheck = now;
+  swReg.update().catch(() => {});
+}
+
+function starteServiceWorker() {
+  if ((LOKALER_RECHNER && !new URLSearchParams(location.search).has("sw")) || !("serviceWorker" in navigator)) return;
+  const hatteController = Boolean(navigator.serviceWorker.controller);
+  navigator.serviceWorker.addEventListener("controllerchange", () => {
+    if (!hatteController) return;
+    updateBereit = true;
+    pruefeUpdate();
+  });
+  navigator.serviceWorker.register("sw.js", { updateViaCache: "none" }).then((reg) => {
+    swReg = reg;
+    sucheUpdate(true);
+  }).catch(() => {});
+  window.addEventListener("online", () => sucheUpdate(true));
+}
 
 // ------------------------------------------------------------------ Neuer Stand von anderswo – wie bei Google Docs
 // Kommt ein neuer Stand (vom anderen Gerät über GitHub, auf dem Laptop von unterwegs oder aus einem
@@ -3378,7 +3540,9 @@ async function exportieren(button) {
   button.disabled = true;
   button.textContent = "Wird zusammengestellt …";
   try {
+    await karte?.speichern();
     const daten = await quelle.exportDaten();
+    for (const m of daten.material || []) if (m.path === KARTE_DATEI) m.text = karteMarkdown(m.text, daten.kapitel);
     const html = exportHtml({ titel: state.title, ...daten }, { markdown: (t) => marked.parse(t, { gfm: true }) });
     const name = exportName(state.title);
     herunterladen(html, name);
@@ -3647,6 +3811,36 @@ function wireUi() {
     if (!button) return;
     go(`${button.dataset.view}/${currentEntryId()}`);
   });
+  karte = karteEinrichten($("#karte"), {
+    quelle: () => quelle,
+    store,
+    uid,
+    toast,
+    istHandy,
+    kapitel: () => state.book?.entries || [],
+    kopieren: toClipboard,
+    herunterladen,
+    rueckgaengig,
+    leseKapitel: (id) => go(`${state.entriesById.has(String(id)) ? "kapitel" : "zettel"}/${id}`),
+    neuerSchritt: (schritt) => {
+      verlauf.neu(schritt);
+      zeigeVerlaufKnoepfe();
+    },
+    schrittMerken: () => verlauf.merken(),
+    zustand: () => {
+      zeigeUngesichert();
+      zeigeStatus();
+    },
+    antwort: (result) => {
+      if (result.git) updateGit(result.git);
+      if (result.bearbeitung) updateEditStatus(result.bearbeitung);
+    },
+    sucheZu: () => { searchInput.value = ""; },
+  });
+  $("#btn-karte").addEventListener("click", () => {
+    if (state.view?.mode !== "karte") go(`karte/${currentEntryId()}`);
+    else go(`${store.get("position", null)?.mode === "gesamt" ? "gesamt" : "kapitel"}/${currentEntryId()}`);
+  });
   $("#toggles").addEventListener("change", (event) => {
     const box = event.target;
     if (!box.dataset.t) return;
@@ -3684,7 +3878,7 @@ function wireUi() {
     const target = event.target;
     if (!$("#menu").hidden && !target.closest?.("#menu, #btn-menu")) menuZu();
     // In schmalen Fenstern liegt das Inhaltsverzeichnis über dem Text: ein Tipp daneben schließt es
-    if (!wideScreen() && tocOpen() && target.isConnected && !target.closest?.("#inhalt, #inhalt-knopf")) setTocOpen(false);
+    if (tocSchwebt() && tocOpen() && target.isConnected && !target.closest?.("#inhalt, #inhalt-knopf")) setTocOpen(false);
   });
   handyAnsicht.addEventListener("change", layoutAnpassen);
   window.visualViewport?.addEventListener("resize", () => { leistePlatz(); markeSichtbar(); });
@@ -3707,6 +3901,7 @@ function wireUi() {
     if (event.key === "Escape") {
       closeInsp();
       menuZu();
+      karte.tafelZu();
     }
     if (target.closest?.(".ed") || target.matches?.("input, textarea, select")) return;
     if (event.key === "ArrowLeft" && state.view?.mode === "kapitel") { navigate(-1); event.preventDefault(); }
@@ -3744,9 +3939,7 @@ async function init() {
   });
   zeigeStatus();
   // Unterwegs: die Seite selbst bleibt auch ohne Netz zu öffnen (sw.js legt sie im Browser ab)
-  if ((!LOKALER_RECHNER || new URLSearchParams(location.search).has("sw")) && "serviceWorker" in navigator) {
-    navigator.serviceWorker.register("sw.js").catch(() => {});
-  }
+  starteServiceWorker();
   if (!(await quelle.bereit())) {
     zeigeEinrichtung();
     return;
@@ -3767,7 +3960,7 @@ async function init() {
     return;
   }
   if (quelle.modus !== "lokal") loadMaterial();
-  await rettungEinspielen();
+  await rettungEinspielen({ spaeterSenden: Boolean(quelle.modus === "github" && quelle.gitZustand?.().prueft) });
   await route();
   document.body.dataset.bereit = "1";
   poll();
