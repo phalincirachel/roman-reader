@@ -13,7 +13,7 @@ import { esc, icon, knoten, tafeln } from "./karte-tafel.js";
 import { rand, ziehen } from "./griff.js";
 
 const TAFEL = { min: 280, auto: 380, max: 760 };
-const ANFANG = { sicht: "figuren", folge: "roman", offen: {}, breite: {}, aus: {}, teile: {}, hoehen: {}, kap: null, detail: DETAIL.auto, orte: true, chronik: true, aeste: false, nur: [] };
+const ANFANG = { sicht: "figuren", folge: "roman", offen: {}, breite: {}, aus: {}, teile: {}, hoehen: {}, kap: null, detail: DETAIL.auto, orte: true, chronik: true, aeste: false, kommentare: true, nur: [] };
 const grenzen = (wert, { min, max }) => Math.min(max, Math.max(min, wert));
 
 /**
@@ -132,11 +132,20 @@ export function karteEinrichten(wurzel, leiste, h) {
   /** Kapitel vor dem Jahr, in dem der Roman beginnt, gehören zur Chronik (steht in der Kopfzeile der Datei). */
   const chronikEnde = () => ablage.kopf?.ab || 0;
 
+  /** Kleine Sprechblase an allem, wozu es offene Kommentare gibt. */
+  function blase(key, klickbar = true) {
+    const liste = a.kommentare && m.kommentarZu.get(key);
+    if (!liste) return "";
+    const titel = esc(liste.map((k) => k.titel).join(" · "));
+    return klickbar ? `<button type="button" class="k-blase" tabindex="-1" data-act="blase" data-key="${esc(key)}" title="${titel}" aria-label="Kommentar: ${titel}">${icon("kommentar")}</button>`
+      : `<span class="k-blase">${icon("kommentar")}</span>`;
+  }
+
   const HTML = {
     name: (item) => (item.art === "wahl" ? `Entscheidung: ${item.titel}` : [item.titel, (item.p.figuren || []).map(kurz).join(", "), item.zeile.k.name, item.art === "geist" ? "möglich" : ""].filter(Boolean).join(" · ")),
     farbe: (item) => m.figuren.get(item.art === "wahl" ? item.wahl.figur : item.p.figuren?.[0])?.farbe || "#777777",
     punkt(item) {
-      if (item.art === "wahl") return `<i class="k-gabel" aria-hidden="true">${icon("gabel")}</i><span class="k-inhalt"><span class="k-titel">${esc(item.titel)}</span></span>`;
+      if (item.art === "wahl") return `<i class="k-gabel" aria-hidden="true">${icon("gabel")}</i><span class="k-inhalt"><span class="k-titel">${esc(item.titel)}</span></span>${blase(`wahl:${item.wahl.id}`)}`;
       const { p } = item;
       const geist = item.art === "geist";
       const mit = geist ? [] : (p.figuren || []).slice(1, 5);
@@ -144,21 +153,21 @@ export function karteEinrichten(wurzel, leiste, h) {
       return knoten(p, { geist })
         + `<span class="k-inhalt">${item.marke ? `<span class="k-marke">${esc(item.marke)}</span>` : ""}<span class="k-titel">${mit.length ? esc(vorn) : esc(item.titel)}`
         + `${mit.length ? `<span class="k-ende">${esc(wort)}<span class="k-mit">${mit.map((id) => `<i class="kf" style="--h:${esc(m.figuren.get(id)?.farbe || "#777")};--d:${esc(K.dunkleFarbe(m.figuren.get(id)?.farbe))}"></i>`).join("")}</span></span>` : ""}</span>`
-        + `${item.text && !geist ? `<span class="k-text">${esc(item.text)}</span>` : ""}</span>`
+        + `${item.text && !geist ? `<span class="k-text">${esc(item.text)}</span>` : ""}</span>${geist ? "" : blase(`punkt:${p.id}`)}`
         + (geist ? `<span class="k-schnell"><button type="button" data-act="festlegen" data-punkt="${esc(p.id)}" data-ort="${esc(item.ort.id)}" title="Hier festlegen" aria-label="Hier festlegen">${icon("haken")}</button>`
           + `<button type="button" data-act="kappen" data-punkt="${esc(p.id)}" data-ort="${esc(item.ort.id)}" title="Diesen Ort streichen" aria-label="Diesen Ort streichen">${icon("schere")}</button></span>` : "");
     },
     kapitel(z) {
       const { k } = z;
       const offen = k.geister.length;
-      return `<button type="button" class="k-kapname" data-act="kapitel" title="${esc(k.satz?.kern || k.name)}" style="--zn:${z.nameZeilen}"><span class="k-kapt">${esc(k.name)}</span> <small>${esc(k.zeit)}</small></button>`
+      return `<button type="button" class="k-kapname" data-act="kapitel" title="${esc(k.satz?.kern || k.name)}" style="--zn:${z.nameZeilen}"><span class="k-kapt">${esc(k.name)}</span> <small>${esc(k.zeit)}</small></button>${blase(`kapitel:${k.id}`)}`
         + `${z.kern > 0 && k.satz?.kern ? `<p class="k-kern" style="--zk:${z.kern}">${esc(k.satz.kern)}</p>` : ""}`
         + `${offen && a.orte ? `<span class="k-offen" title="${offen === 1 ? "Ein Punkt könnte auch hier stehen" : `${offen} Punkte könnten auch hier stehen`}">${offen}</span>` : ""}`
         + `<span class="k-griff y" data-griff="zeile" role="separator" aria-orientation="horizontal" aria-label="Höhe von ${esc(k.name)}"></span>`;
     },
     teil: (z) => `<button type="button" class="k-teilname" data-act="teil" aria-expanded="${z.faktor > 0}">${icon("winkel")}<span>${esc(z.name)}</span></button>`
       + `<span class="k-griff y" data-griff="teil" role="separator" aria-orientation="horizontal" aria-label="Höhe von ${esc(z.name)}"></span>`,
-    bahn: (b) => `<button type="button" class="k-name" data-act="${b.offen ? "bahn" : "auf"}" title="${esc(b.name)}">${b.farbe ? "<i></i>" : ""}<span>${esc(b.kurz)}</span></button>`
+    bahn: (b) => `<button type="button" class="k-name" data-act="${b.offen ? "bahn" : "auf"}" title="${esc(b.name)}">${b.farbe ? "<i></i>" : ""}<span>${esc(b.kurz)}</span>${b.offen ? blase(b.key, false) : ""}</button>`
       + `${b.offen ? `<button type="button" class="k-schmal" data-act="zuklappen" title="Schmal" aria-label="${esc(b.kurz)}: nur die Linie">${icon("schmal")}</button>` : ""}`
       + `<span class="k-griff x" data-griff="bahn" role="separator" aria-orientation="vertical" aria-label="Breite von ${esc(b.kurz)}"></span>`,
     gruppe: (g) => `<button type="button" data-act="gruppe" aria-expanded="${g.offen}" title="${esc(g.g.name)}"><span>${esc(g.g.name)}</span></button>`,
@@ -258,6 +267,7 @@ export function karteEinrichten(wurzel, leiste, h) {
         + `<label class="k-detail" title="Wie viel zu sehen ist (Strg + Mausrad)">${icon("wenig")}<input type="range" min="${DETAIL.min}" max="${DETAIL.max}" step="1" aria-label="Wie viel zu sehen ist">${icon("viel")}</label>`
         + `<button type="button" class="k-taste" data-act="ebenen" title="Ebenen">${icon("ebenen")}</button>`
         + `<button type="button" class="k-taste" data-act="fragen" title="Entscheidungen">${icon("gabel")}<span class="k-zahl"></span></button>`
+        + `<button type="button" class="k-taste" data-act="kommentare" title="Kommentare">${icon("kommentar")}<span class="k-zahl"></span></button>`
         + `<button type="button" class="k-taste" data-act="aenderungen" title="Änderungen und Export">${icon("aenderungen")}<span class="k-zahl"></span></button>`
         + `<button type="button" class="k-taste k-neu" data-act="neu" title="Neuer Punkt" aria-label="Neuer Punkt">${icon("plus")}</button>`;
     }
@@ -267,9 +277,10 @@ export function karteEinrichten(wurzel, leiste, h) {
       knopf.setAttribute("aria-label", n ? `${name} (${n})` : name);
     };
     for (const knopf of $$("[data-sicht]", leiste)) knopf.setAttribute("aria-pressed", String(knopf.dataset.sicht === a.sicht));
-    for (const act of ["ebenen", "fragen", "aenderungen"]) $(`[data-act=${act}]`, leiste).setAttribute("aria-pressed", String(blatt?.art === act));
+    for (const act of ["ebenen", "fragen", "kommentare", "aenderungen"]) $(`[data-act=${act}]`, leiste).setAttribute("aria-pressed", String(blatt?.art === act));
     $(".k-detail input", leiste).value = a.detail;
     zahl("fragen", offeneFragen().zahl, "Entscheidungen");
+    zahl("kommentare", m.kommentare.filter((k) => !k.erledigt).length, "Kommentare");
     zahl("aenderungen", K.aenderungen(ablage.saetze.values()).length, "Änderungen und Export");
     $("[data-act=ebenen]", leiste).setAttribute("aria-label", "Ebenen");
   }
@@ -287,8 +298,20 @@ export function karteEinrichten(wurzel, leiste, h) {
       punkte = new Set(m.punkte.filter((p) => p.strang === blatt.id).map((p) => p.id));
       bahnen.add(`strang:${blatt.id}`);
     } else if (blatt?.art === "wahl") punkte = new Set(m.punkte.filter((p) => p.wahl?.some((r) => r.startsWith(`${blatt.id}/`))).map((p) => p.id));
-    else if (gesucht) punkte = gesucht;
+    else if (blatt?.art === "kommentar") {
+      punkte = kommentarPunkte(satz(`kommentar:${blatt.id}`));
+      for (const key of satz(`kommentar:${blatt.id}`)?.zu || []) if (/^(figur|strang):/.test(key)) bahnen.add(key);
+      if (!punkte.size) punkte = null;
+    } else if (gesucht) punkte = gesucht;
     fokus = { punkte, bahnen };
+  }
+
+  /** Worum es in einem Kommentar geht: die genannten Punkte, sonst alle seiner Konflikte, Figuren und Kapitel. */
+  function kommentarPunkte(k) {
+    const zu = new Set(k?.zu || []);
+    const direkt = m.punkte.filter((p) => zu.has(`punkt:${p.id}`));
+    const alle = direkt.length ? direkt : m.punkte.filter((p) => zu.has(`strang:${p.strang}`) || zu.has(`kapitel:${p.ort}`) || (p.figuren || []).some((f) => zu.has(`figur:${f}`)) || (p.wahl || []).some((r) => zu.has(`wahl:${r.split("/")[0]}`)));
+    return new Set(alle.map((p) => p.id));
   }
 
   const zusatz = (item) => {
@@ -423,7 +446,7 @@ export function karteEinrichten(wurzel, leiste, h) {
     saetze: () => ablage.saetze.values(),
     offeneFragen,
   });
-  const satzZu = (b) => (["punkt", "figur", "strang", "wahl"].includes(b.art) ? satz(`${b.art}:${b.id}`) : true);
+  const satzZu = (b) => (["punkt", "figur", "strang", "wahl", "kommentar"].includes(b.art) ? satz(`${b.art}:${b.id}`) : true);
 
   const tafelBreite = () => grenzen(h.store.get("karte.tafel", TAFEL.auto), { min: TAFEL.min, max: Math.min(TAFEL.max, window.innerWidth - 220) });
   let blattHoehe = h.store.get("karte.blatt", 0.6); // Handy: Anteil des Bildschirms
@@ -452,7 +475,7 @@ export function karteEinrichten(wurzel, leiste, h) {
 
   function tafelAuf(art, id = "", { weiter = false } = {}) {
     schrittBeenden();
-    leerePunkteWeg(art === "punkt" ? id : null);
+    leerePunkteWeg(art === "punkt" || art === "kommentar" ? id : null);
     if (blatt && weiter && (blatt.art !== art || blatt.id !== id)) stapel.push(blatt);
     else if (!weiter) stapel = [];
     const vorher = auswahl;
@@ -484,7 +507,7 @@ export function karteEinrichten(wurzel, leiste, h) {
 
   /** Ein neuer Punkt, in den nichts geschrieben wurde, bleibt nicht liegen. */
   function leerePunkteWeg(ausser) {
-    const leer = [...ablage.saetze.values()].filter((s) => s.t === "punkt" && s.neu && !s.weg && s.id !== ausser && !s.titel && !s.text && !s.notiz);
+    const leer = [...ablage.saetze.values()].filter((s) => (s.t === "punkt" || s.t === "kommentar") && s.neu && !s.weg && s.id !== ausser && !s.titel && !s.text && !s.notiz && !s.antwort);
     if (!leer.length) return;
     ablage.setze(leer.map((s) => [K.schluessel(s), null]));
     zeichnen();
@@ -621,7 +644,7 @@ export function karteEinrichten(wurzel, leiste, h) {
     tun();
     merkeAnsicht();
     zeichnen({ modell: false, ...optionen });
-    if (blatt && ["ebenen", "figur", "strang"].includes(blatt.art)) tafelZeichnen();
+    if (blatt && ["ebenen", "figur", "strang", "kommentare"].includes(blatt.art)) tafelZeichnen();
   }
 
   const bahnOeffnen = (key, offen) => ansichtSetzen(() => { a.offen[key] = offen; if (offen && a.breite[key] < BREITE.min) delete a.breite[key]; }, { anker: `b:${key}` });
@@ -708,7 +731,7 @@ export function karteEinrichten(wurzel, leiste, h) {
   }
 
   function loeschen() {
-    if (!["punkt", "figur", "strang"].includes(blatt?.art)) return;
+    if (!["punkt", "figur", "strang", "kommentar"].includes(blatt?.art)) return;
     const key = `${blatt.art}:${blatt.id}`;
     const s = satz(key);
     if (blatt.art === "figur" && m.punkte.some((p) => p.figuren?.length === 1 && p.figuren[0] === blatt.id)) {
@@ -716,7 +739,7 @@ export function karteEinrichten(wurzel, leiste, h) {
       return;
     }
     const liste = [[key, K.entferne(s)]];
-    for (const p of blatt.art === "punkt" ? [] : m.punkte) {
+    for (const p of ["punkt", "kommentar"].includes(blatt.art) ? [] : m.punkte) {
       if (blatt.art === "strang" && p.strang === s.id) liste.push([`punkt:${p.id}`, K.setze(p, "strang", "")]);
       if (blatt.art === "figur" && p.figuren?.includes(s.id)) liste.push([`punkt:${p.id}`, K.setze(p, "figuren", p.figuren.filter((f) => f !== s.id))]);
     }
@@ -730,6 +753,17 @@ export function karteEinrichten(wurzel, leiste, h) {
     }
     aendern(liste, { titel: nameVon(s) });
     h.toast(`„${nameVon(s)}“ gelöscht`, "", 6000, zurueckKnopf);
+  }
+
+  /** Einen Kommentar öffnen; der erste Punkt, um den es geht, kommt ins Bild. */
+  function kommentarAuf(id, { weiter = false } = {}) {
+    tafelAuf("kommentar", id, { weiter });
+    const zu = satz(`kommentar:${id}`)?.zu || [];
+    const da = kommentarPunkte({ zu: zu.filter((key) => key.startsWith("punkt:")) });
+    const punkt = m.kapitel.flatMap((k) => k.punkte).find((p) => da.has(p.id));
+    const kap = zu.find((key) => key.startsWith("kapitel:"));
+    if (punkt) zeigePunkt(punkt.id, { nurWennNoetig: true, leise: true });
+    else if (kap) zeigeKapitel(kap.slice(8), { sanft: true });
   }
 
   const heute = () => {
@@ -758,6 +792,38 @@ export function karteEinrichten(wurzel, leiste, h) {
     ebenen: umschalten("ebenen"),
     fragen: umschalten("fragen"),
     aenderungen: umschalten("aenderungen"),
+    kommentare: umschalten("kommentare"),
+    kommentar: (el) => kommentarAuf(el.dataset.kommentar, { weiter: tafel.contains(el) }),
+    blase(el) { // mehrere: die Tafel des Eintrags zeigt sie alle
+      const liste = m.kommentarZu.get(el.dataset.key) || [];
+      const [art, id] = el.dataset.key.split(":");
+      if (liste.length === 1) kommentarAuf(liste[0].id, { weiter: false });
+      else tafelAuf(art, id);
+    },
+    kommentarweiter(el) {
+      const offen = m.kommentare.filter((k) => !k.erledigt || k.id === blatt.id);
+      const i = offen.findIndex((k) => k.id === blatt.id);
+      const ziel = offen[(i + Number(el.dataset.schritt) + offen.length) % offen.length];
+      if (!ziel || ziel.id === blatt.id) return;
+      const zurueckZu = stapel;
+      kommentarAuf(ziel.id, { weiter: false });
+      stapel = zurueckZu; // „zurück“ führt weiter dorthin, woher man kam
+      tafelZeichnen({ neu: true });
+    },
+    kommentarneu(el) {
+      const id = neueId();
+      aendern([[`kommentar:${id}`, { t: "kommentar", id, zu: [el.dataset.zu], neu: true }]], { titel: "Neuer Kommentar" });
+      tafelAuf("kommentar", id, { weiter: true });
+      $(".k-gross", inhalt)?.focus({ preventScroll: true });
+    },
+    ziel(el) {
+      const [art, id] = el.dataset.key.split(":");
+      if (art === "kapitel") zeigeKapitel(id, { sanft: true });
+      if (art === "punkt") HANDLUNG.punkt({ dataset: { punkt: id } });
+      else tafelAuf(art, id, { weiter: true });
+    },
+    erledigt: () => feldSetzen(`kommentar:${blatt.id}`, { erledigt: !satz(`kommentar:${blatt.id}`).erledigt }),
+    gewicht: (el) => feldSetzen(`kommentar:${blatt.id}`, { gewicht: Number(el.dataset.gewicht) }),
     ansicht(el) {
       if (a.sicht === el.dataset.sicht) return;
       ansichtSetzen(() => { a.sicht = el.dataset.sicht; a.nur = []; });
@@ -786,7 +852,7 @@ export function karteEinrichten(wurzel, leiste, h) {
       const [art, id] = el.dataset.key.split(":");
       if (satz(el.dataset.key)?.weg) return;
       if (art === "punkt") HANDLUNG.punkt({ dataset: { punkt: id } });
-      else if (["figur", "strang", "wahl", "kapitel"].includes(art)) tafelAuf(art, id, { weiter: true });
+      else if (["figur", "strang", "wahl", "kapitel", "kommentar"].includes(art)) tafelAuf(art, id, { weiter: true });
     },
     zuruecknehmen: (el) => aendern([[el.dataset.key, K.zurueckgenommen(satz(el.dataset.key))]]),
     lesen: (el) => h.leseKapitel(el.dataset.kap),
@@ -908,7 +974,8 @@ export function karteEinrichten(wurzel, leiste, h) {
     if (blatt && !gesucht) tafelZu();
   }
   wurzel.addEventListener("click", klick);
-  leiste.addEventListener("click", klick);
+  const leisteOben = () => !wurzel.contains(leiste); // unten liegt sie in der Karte: dort kommt das Ereignis schon an
+  leiste.addEventListener("click", (event) => { if (leisteOben()) klick(event); });
   leiste.addEventListener("input", (event) => { if (event.target.type === "range") detailSetzen(Number(event.target.value)); });
 
   feld.addEventListener("dblclick", (event) => {
@@ -941,6 +1008,7 @@ export function karteEinrichten(wurzel, leiste, h) {
     }
     const extra = tippt ? { tippt: `${key}|${name}|${el.dataset.teil || ""}` } : {};
     if (name === "orte") wert = s.orte.map((o) => (o.id === el.dataset.teil ? { ...o, warum: wert } : o));
+    else if (name === "konkret") wert = s.konkret.map((t, i) => (String(i) === el.dataset.teil ? wert : t));
     else if (name === "wege") wert = s.wege.map((w) => (w.id === el.dataset.teil ? { ...w, warum: wert } : w));
     if (name === "ort" && s.t === "punkt") {
       verlegen(s, wert);
@@ -1041,7 +1109,7 @@ export function karteEinrichten(wurzel, leiste, h) {
     }
   }
   wurzel.addEventListener("keydown", tasten);
-  leiste.addEventListener("keydown", (event) => { if (event.key === "Escape") tasten(event); });
+  leiste.addEventListener("keydown", (event) => { if (leisteOben() && event.key === "Escape") tasten(event); });
 
   // ---------------------------------------------------------------- Größen: Bahn, Zeile, Teil, Kapitelspalte
 

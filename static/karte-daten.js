@@ -17,7 +17,7 @@
 export const KARTE_DATEI = "Karte.jsonl";
 export const STAENDE = ["roman", "plan", "vorschlag"];
 export const STAND_NAMEN = { roman: "Steht im Kapitel", plan: "Geplant", vorschlag: "Vorschlag" };
-const ARTEN = ["karte", "teil", "gruppe", "figur", "strang", "wahl", "kapitel", "punkt"];
+const ARTEN = ["karte", "teil", "gruppe", "figur", "strang", "wahl", "kapitel", "punkt", "kommentar"];
 
 // Reihenfolge der Felder in einer Zeile: gleich bleibende Zeilen, gleich egal, was zuletzt geändert wurde
 const FELDER = {
@@ -29,15 +29,18 @@ const FELDER = {
   wahl: ["id", "name", "figur", "ort", "wege", "rat", "warum", "gewaehlt"],
   kapitel: ["id", "kern", "notiz"],
   punkt: ["id", "ort", "rang", "titel", "text", "figuren", "strang", "stand", "wende", "tod", "orte", "warum", "wahl", "notiz"],
+  kommentar: ["id", "zu", "gewicht", "titel", "text", "abstrakt", "konkret", "antwort", "erledigt"],
 };
 const MARKEN = ["neu", "weg", "alt"];
 export const FELD_NAMEN = {
   name: "Name", kurz: "Kurzname", gruppe: "Gruppe", farbe: "Farbe", rolle: "Rolle", bogen: "Bogen", notiz: "Notiz", frage: "Frage",
   kern: "Kern", ort: "Ort", rang: "Reihenfolge", titel: "Titel", text: "Text", figuren: "Figuren", strang: "Strang", stand: "Stand",
   wende: "Wendepunkt", tod: "Tod", orte: "Mögliche Orte", warum: "Begründung", wahl: "Variante", wege: "Wege", rat: "Empfehlung",
-  gewaehlt: "Entscheidung", von: "Beginn",
+  gewaehlt: "Entscheidung", von: "Beginn", zu: "Zu", gewicht: "Gewicht", abstrakt: "Abstrakt", konkret: "Konkret", antwort: "Antwort",
+  erledigt: "Erledigt",
 };
-const ART_NAMEN = { teil: "Teil", gruppe: "Gruppe", figur: "Figur", strang: "Konflikt", wahl: "Variante", kapitel: "Kapitel", punkt: "Punkt" };
+const ART_NAMEN = { teil: "Teil", gruppe: "Gruppe", figur: "Figur", strang: "Konflikt", wahl: "Variante", kapitel: "Kapitel", punkt: "Punkt", kommentar: "Kommentar" };
+export const GEWICHTE = { 1: "Zentral", 2: "Wichtig", 3: "Klein" };
 
 const leer = (v) => v === undefined || v === null || v === "" || v === false || (Array.isArray(v) && !v.length)
   || (typeof v === "object" && !Array.isArray(v) && !Object.keys(v).length);
@@ -277,7 +280,14 @@ export function modell(saetze, kapitelfolge, { chronologisch = false, ab = 0 } =
   }
   if (chronologisch) teile.splice(0, teile.length, ...nachZeit(kapitel, teile, ab));
   if (ohneOrt.punkte.length) teile.push({ id: "ohne", name: "Ohne Ort", kapitel: [ohneOrt] });
-  return { figuren, gruppen, straenge, wahlen, kapitel, zeilen, teile, punkte, ohneOrt };
+  // Kommentare: das Wichtigste zuerst; `zu` nennt die Schlüssel, an denen sie hängen
+  const kommentare = alle(liste, "kommentar").map((k, i) => [k, i]).sort((x, y) => (x[0].gewicht || 2) - (y[0].gewicht || 2) || x[1] - y[1]).map(([k]) => k);
+  const kommentarZu = new Map(); // Schlüssel -> die offenen Kommentare dazu
+  for (const k of kommentare) {
+    if (k.erledigt) continue;
+    for (const key of k.zu || []) kommentarZu.set(key, [...(kommentarZu.get(key) || []), k]);
+  }
+  return { figuren, gruppen, straenge, wahlen, kapitel, zeilen, teile, punkte, ohneOrt, kommentare, kommentarZu };
 }
 
 /** Ordnet `kapitel` nach Jahr und Monat (Gleichzeitiges wie im Roman) und liefert die Abschnitte dazu. */
@@ -399,6 +409,15 @@ export function sucheIn(m, frage) {
   });
 }
 
+export function sucheKommentare(m, frage) {
+  const woerter = falten(frage).split(/\s+/).filter(Boolean);
+  if (!woerter.length) return [];
+  return m.kommentare.filter((k) => {
+    const heu = falten([k.titel, k.text, k.abstrakt, ...(k.konkret || []), k.antwort].join(" "));
+    return woerter.every((w) => heu.includes(w));
+  });
+}
+
 // ------------------------------------------------------------------ Änderungen und Ausgabe
 
 /** Eine einzelne Änderung zurücknehmen (null = der neue Satz verschwindet). */
@@ -429,11 +448,14 @@ export function namen(saetze, kapitelfolge) {
   const titel = new Map(kapitelfolge.map((k) => [String(k.id), k.title]));
   const figur = (id) => nach.get(`figur:${id}`)?.kurz || nach.get(`figur:${id}`)?.name || id;
   const ort = (id) => (id ? kapitelName(titel.get(String(id)) || "").name.replace("(ohne Titel)", `Zettel ${id}`) : "ohne Ort");
+  const satzName = (s) => (s.t === "kapitel" ? ort(s.id) : s.titel || s.name || s.kurz || s.id);
+  const zu = (key) => (nach.has(key) ? satzName(nach.get(key)) : key.startsWith("kapitel:") ? ort(key.slice(8)) : key);
   return {
     figur,
     ort,
+    zu,
     strang: (id) => nach.get(`strang:${id}`)?.name || id || "",
-    satz: (s) => (s.t === "kapitel" ? ort(s.id) : s.titel || s.name || s.kurz || s.id),
+    satz: satzName,
     art: (s) => ART_NAMEN[s.t] || s.t,
     wert(feld, wert) {
       if (leer(wert)) return "–";
@@ -445,6 +467,9 @@ export function namen(saetze, kapitelfolge) {
       if (feld === "orte") return wert.map((o) => ort(o.id)).join(", ");
       if (feld === "gruppe") return nach.get(`gruppe:${wert}`)?.name || wert;
       if (feld === "wege") return wert.map((w) => (w.weg ? `${w.name} (verworfen)` : w.name)).join(", ");
+      if (feld === "zu") return wert.map(zu).join(", ");
+      if (feld === "konkret") return wert.join(" / ");
+      if (feld === "gewicht") return GEWICHTE[wert] || wert;
       if (wert === true) return "ja";
       return String(wert);
     },
@@ -546,6 +571,12 @@ export function karteMarkdown(text, kapitelfolge) {
       }
       aus.push("");
     }
+  }
+  const offen = m.kommentare.filter((k) => !k.erledigt);
+  if (offen.length) aus.push("## Kommentare", "");
+  for (const k of offen) {
+    aus.push(`### ${zeileText(k.titel) || "Kommentar"}`, "", `*${(k.zu || []).map(n.zu).join(", ")}*`, "");
+    for (const t of [k.text, k.abstrakt, ...(k.konkret || []).map((x) => `- ${zeileText(x)}`), k.antwort && `Antwort: ${zeileText(k.antwort)}`]) if (t) aus.push(t, "");
   }
   return aus.join("\n");
 }

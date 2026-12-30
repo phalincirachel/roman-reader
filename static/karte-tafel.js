@@ -15,6 +15,7 @@ const ICON = {
   aenderungen: pfad("M6 3.5h8.5L18.5 7.5v13H6zM9.3 10.5h6M12.3 7.5v6M9.3 17h6"),
   wenig: pfad("M5 8h14M5 16h14"),
   viel: pfad("M5 5h14M5 9.7h14M5 14.4h14M5 19h9"),
+  kommentar: pfad("M5 4.5h14a1.5 1.5 0 0 1 1.5 1.5v9a1.5 1.5 0 0 1-1.5 1.5h-7.5L7 20.5v-4H5A1.5 1.5 0 0 1 3.5 15V6A1.5 1.5 0 0 1 5 4.5Z"),
   plus: pfad("M12 5v14M5 12h14"),
   zu: pfad("M6 6l12 12M18 6 6 18"),
   zurueck: pfad("M14.5 5.5 8 12l6.5 6.5"),
@@ -22,6 +23,7 @@ const ICON = {
   korb: pfad("M4.5 6.5h15M9.5 6V4h5v2M6.5 6.5l1 13.5h9l1-13.5M10 10.5v6M14 10.5v6"),
   buch: pfad("M12 6.5C10 5 7 4.5 4 5v13.5c3-.5 6 0 8 1.5 2-1.5 5-2 8-1.5V5c-3-.5-6 0-8 1.5ZM12 6.5V20"),
   uhr: `<circle cx="12" cy="12" r="8.2"/>${pfad("M12 7.2V12l3.2 2")}`,
+  stift: pfad("M5 19l1-4L16.5 4.5l3 3L9 18l-4 1ZM14.5 6.5l3 3"),
   haken: pfad("m5 12.5 4.5 4.5L19 7.5"),
   schere: `<circle cx="6" cy="6.5" r="2.5"/><circle cx="6" cy="17.5" r="2.5"/>${pfad("M8.2 8 20 17M8.2 16 20 7")}`,
   auf: pfad("M12 19V5.5M6 11l6-6 6 6"),
@@ -110,6 +112,23 @@ export function tafeln(z) {
 
   const auge = (an) => icon(an ? "auge" : "augezu");
 
+  /** Woran ein Kommentar hängt: Schlüssel, die es noch gibt. */
+  const ziele = (k) => (k.zu || []).map((key) => {
+    const [art, id] = key.split(":");
+    const s = art === "kapitel" ? m().zeilen.get(id) : { punkt: { get: (x) => m().punkte.find((p) => p.id === x) }, figur: m().figuren, strang: m().straenge, wahl: m().wahlen }[art]?.get(id);
+    return s && { key, art, id, name: s.titel && art === "punkt" ? s.titel : s.kurz || s.name || "…", s };
+  }).filter(Boolean);
+  const zielZeichen = ({ art, id, s }) => (art === "punkt" ? knoten(s, { klein: true }) : art === "figur" ? '<i class="k-farbpunkt"></i>' : icon({ strang: "konflikt", wahl: "gabel", kapitel: "ort" }[art]));
+  const zielFarbe = ({ art, id, s }) => (art === "punkt" ? farbeVon(s.figuren?.[0]) : art === "figur" ? farbeVon(id) : "");
+  const kommentarZeile = (k, { mitZiel = false } = {}) => `<li class="${k.erledigt ? "aus" : ""}"><button type="button" class="k-eintrag k-kommentar" data-act="kommentar" data-kommentar="${esc(k.id)}">${icon("kommentar")}`
+    + `<span><b>${esc(k.titel || k.text) || "…"}</b>${mitZiel ? `<small>${esc(ziele(k).slice(0, 2).map((x) => x.name).join(" · "))}</small>` : ""}</span>${k.antwort ? `<span class="k-beantwortet" title="Beantwortet">${icon("stift")}</span>` : ""}</button></li>`;
+  /** Die offenen Kommentare zu einem Eintrag, in dessen Tafel. */
+  const kommentare = (key) => {
+    const liste = m().kommentarZu.get(key) || [];
+    return liste.length ? `<ul class="k-liste k-kommentare">${liste.map((k) => kommentarZeile(k)).join("")}</ul>` : "";
+  };
+  const kommentarNeu = (key) => `<button type="button" class="k-ortdazu k-kommentarneu" data-act="kommentarneu" data-zu="${esc(key)}">${icon("kommentar")}Kommentar</button>`;
+
   return {
     punkt(p) {
       const key = `punkt:${p.id}`;
@@ -123,7 +142,7 @@ export function tafeln(z) {
       const wahlen = [...new Set((p.wahl || []).map((r) => r.split("/")[0]))].map((id) => m().wahlen.get(id)).filter(Boolean);
       return kopf(`<span class="kf" style="${farbeVon(p.figuren?.[0])}">${knoten(p)}</span>`,
         taste("frueher", "auf", "Früher im Kapitel") + taste("spaeter", "ab", "Später im Kapitel") + (p.ort ? taste("lesen", "buch", "Kapitel lesen", `data-kap="${esc(p.ort)}"`) : "") + taste("loeschen", "korb", "Punkt löschen"))
-        + text(key, "titel", p.titel, "Titel", "k-gross") + text(key, "text", p.text, "Was geschieht?")
+        + text(key, "titel", p.titel, "Titel", "k-gross") + text(key, "text", p.text, "Was geschieht?") + kommentare(key)
         + `<div class="k-chipreihe">${figuren}<label class="k-chip k-dazu" title="Figur hinzufügen">${icon("plus")}<select data-wahl="figurdazu" aria-label="Figur hinzufügen"><option value=""></option>${figurenOptionen(p.figuren)}</select></label></div>`
         + `<div class="k-feldreihe"><span class="k-label">Konflikt</span><select class="k-auswahl" data-satz="${esc(key)}" data-feld="strang" aria-label="Konflikt">${option("", "–", !p.strang)}${[...m().straenge.values()].map((s) => option(s.id, s.name, s.id === p.strang)).join("")}</select>`
         + `${p.strang && m().straenge.has(p.strang) ? taste("strang", "konflikt", m().straenge.get(p.strang).name, `data-strang="${esc(p.strang)}"`) : ""}</div>`
@@ -134,7 +153,7 @@ export function tafeln(z) {
           + `<textarea rows="1" class="k-eingabe k-klein" data-satz="${esc(key)}" data-feld="orte" data-teil="${esc(o.id)}" placeholder="Warum hier?" aria-label="Warum hier?" spellcheck="true">${esc(o.warum)}</textarea></li>`).join("")
         + `<li><label class="k-ortdazu">${icon("plus")}<select data-wahl="ortdazu" aria-label="Weiterer möglicher Ort"><option value="">Auch möglich …</option>${weitere.map((k) => option(k.id, k.zeit ? `${k.name} · ${k.zeit}` : k.name)).join("")}</select></label></li></ul>`
         + wahlen.map((w) => `<h4><button type="button" class="k-ortname" data-act="wahl" data-wahlid="${esc(w.id)}">${esc(w.name)}</button></h4>${wege(w)}`).join("")
-        + text(key, "notiz", p.notiz, "Notiz", "k-notizfeld");
+        + text(key, "notiz", p.notiz, "Notiz", "k-notizfeld") + kommentarNeu(key);
     },
     figur(f) {
       const key = `figur:${f.id}`;
@@ -145,6 +164,7 @@ export function tafeln(z) {
         + text(key, "name", f.name, "Name", "k-gross")
         + `<div class="k-zwei">${text(key, "kurz", f.kurz, "Kurzname", "k-klein")}<select class="k-auswahl" data-satz="${esc(key)}" data-feld="gruppe" aria-label="Gruppe">${m().gruppen.filter((x) => x.id).map((x) => option(x.id, x.name, x.id === f.gruppe)).join("")}</select></div>`
         + text(key, "rolle", f.rolle, "Rolle") + text(key, "bogen", f.bogen, "Bogen") + text(key, "notiz", f.notiz, "Notiz", "k-notizfeld")
+        + kommentare(key) + kommentarNeu(key)
         + bogen(punkte);
     },
     strang(s) {
@@ -156,14 +176,14 @@ export function tafeln(z) {
       const beteiligte = [...wer].sort((a, b) => b[1] - a[1]).slice(0, 8).map(([id]) => `<span class="k-chip kf" style="${farbeVon(id)}"><button type="button" data-act="figur" data-figur="${esc(id)}"><i></i>${esc(kurz(id))}</button></span>`).join("");
       return kopf(icon("konflikt"), taste("sicht", aus ? "augezu" : "auge", aus ? "Einblenden" : "Ausblenden", `data-schicht="strang:${esc(s.id)}"`) + taste("loeschen", "korb", "Konflikt löschen"))
         + text(key, "name", s.name, "Konflikt", "k-gross") + text(key, "frage", s.frage, "Die Frage dahinter") + `<div class="k-chipreihe">${beteiligte}</div>`
-        + text(key, "notiz", s.notiz, "Notiz", "k-notizfeld") + bogen(punkte);
+        + text(key, "notiz", s.notiz, "Notiz", "k-notizfeld") + kommentare(key) + kommentarNeu(key) + bogen(punkte);
     },
     wahl(w) {
       const key = `wahl:${w.id}`;
       const punkte = alleInFolge().filter((p) => p.wahl?.some((r) => r.startsWith(`${w.id}/`)));
       return kopf(icon("gabel")) + text(key, "name", w.name, "Entscheidung", "k-gross")
         + `<div class="k-ortkopf">${icon("ort")}<select class="k-auswahl" data-satz="${esc(key)}" data-feld="ort" aria-label="Kapitel, in dem sie fällt">${m().zeilen.has(w.ort) ? "" : option("", "–", true)}${kapitelOptionen(w.ort)}</select></div>`
-        + wege(w) + text(key, "warum", w.warum, "Begründung") + bogen(punkte);
+        + wege(w) + text(key, "warum", w.warum, "Begründung") + kommentare(key) + kommentarNeu(key) + bogen(punkte);
     },
     kapitel(_, id) {
       const k = m().zeilen.get(id);
@@ -172,7 +192,7 @@ export function tafeln(z) {
       const pfeile = (p) => `<span class="k-pfeile">${taste("frueher", "auf", "Früher", `data-punkt="${esc(p.id)}"`)}${taste("spaeter", "ab", "Später", `data-punkt="${esc(p.id)}"`)}</span>`;
       return kopf(`<span class="k-kapt">${esc(k.name)}</span><small>${esc(k.zeit)}</small>`,
         taste("neu", "plus", "Neuer Punkt", `data-kap="${esc(id)}"`) + taste("lesen", "buch", "Kapitel lesen", `data-kap="${esc(id)}"`))
-        + text(key, "kern", k.satz?.kern, "Kern des Kapitels") + text(key, "notiz", k.satz?.notiz, "Notiz", "k-notizfeld")
+        + text(key, "kern", k.satz?.kern, "Kern des Kapitels") + text(key, "notiz", k.satz?.notiz, "Notiz", "k-notizfeld") + kommentare(key) + kommentarNeu(key)
         + `<ol class="k-liste">${k.punkte.map((p) => punktZeile(p, { ort: false, tasten: pfeile(p) })).join("")}</ol>`
         + (k.geister.length ? `<h4>Auch hier möglich</h4><ul class="k-liste k-moeglich">${k.geister.map(({ punkt: p }) => punktZeile(p, { tasten: `<span class="k-pfeile">${taste("festlegen", "haken", "Hier festlegen", `data-punkt="${esc(p.id)}" data-ort="${esc(id)}"`)}${taste("kappen", "schere", "Diesen Ort streichen", `data-punkt="${esc(p.id)}" data-ort="${esc(id)}"`)}</span>` })).join("")}</ul>` : "");
     },
@@ -195,7 +215,7 @@ export function tafeln(z) {
       }).join("");
       return kopf("Ebenen", taste("standard", "zuruecknehmen", "Anfangsansicht"))
         + `<ul class="k-liste k-zeichenliste">${K.STAENDE.map((s) => schalter(`stand:${s}`, !istAus(z.a, "stand", s), K.STAND_NAMEN[s], knoten({ stand: s }, { klein: true }))).join("")}`
-        + `${schalter("orte", z.a.orte, "Mögliche Orte", knoten({}, { geist: true, klein: true }), "schicht")}${schalter("aeste", z.a.aeste, "Abzweigungen", `<i class="k-zweig">${icon("zweig")}</i>`, "schicht")}${schalter("chronik", z.a.chronik, "Jahre der Chronik", '<i class="k-farbpunkt k-jahr"></i>', "schicht")}</ul>`
+        + `${schalter("orte", z.a.orte, "Mögliche Orte", knoten({}, { geist: true, klein: true }), "schicht")}${schalter("aeste", z.a.aeste, "Abzweigungen", `<i class="k-zweig">${icon("zweig")}</i>`, "schicht")}${schalter("chronik", z.a.chronik, "Jahre der Chronik", '<i class="k-farbpunkt k-jahr"></i>', "schicht")}${schalter("kommentare", z.a.kommentare, "Kommentare", `<i class="k-zweig">${icon("kommentar")}</i>`, "schicht")}</ul>`
         + `${gruppen}<h4 class="k-gruppenkopf"><span>Konflikte</span><span class="k-pfeile">${taste("neuerstrang", "plus", "Neuer Konflikt")}</span></h4><ul class="k-liste">${straenge}</ul>`;
     },
     fragen() {
@@ -205,6 +225,32 @@ export function tafeln(z) {
         + wahlen.map((w) => `<section class="k-frage"><h4><button type="button" class="k-ortname" data-act="wahl" data-wahlid="${esc(w.id)}" data-zieh="wahl">${esc(w.name)}</button></h4>${wege(w)}</section>`).join("")
         + (orte.length ? `<h4 class="k-abschnitt">In welchem Kapitel?</h4><ul class="k-liste k-ortsfragen">${orte.map((p) => `<li><button type="button" class="k-eintrag kf" data-act="punkt" data-punkt="${esc(p.id)}" data-zieh="punkt" style="${farbeVon(p.figuren?.[0])}">${knoten(p, { klein: true })}<span><b>${esc(p.titel) || "…"}</b></span><span class="k-fassen">${icon("fassen")}</span></button>${orteKnoepfe(p)}</li>`).join("")}</ul>` : "")
         + (entschieden.length ? `<details class="k-entschieden"><summary>Entschieden</summary>${entschieden.map((w) => `<section class="k-frage"><h4><button type="button" class="k-ortname" data-act="wahl" data-wahlid="${esc(w.id)}">${esc(w.name)}</button></h4>${wege(w)}</section>`).join("")}</details>` : "");
+    },
+    kommentar(k) {
+      const key = `kommentar:${k.id}`;
+      const teil = (i, wert) => `<textarea rows="1" class="k-eingabe" data-satz="${esc(key)}" data-feld="konkret" data-teil="${i}" placeholder="Konkret" aria-label="Konkret ${i + 1}" spellcheck="true">${esc(wert)}</textarea>`;
+      return kopf(`<span class="k-kommentar">${icon("kommentar")}</span>`,
+        taste("kommentarweiter", "auf", "Voriger Kommentar", 'data-schritt="-1"') + taste("kommentarweiter", "ab", "Nächster Kommentar", 'data-schritt="1"')
+          + taste("erledigt", "haken", "Erledigt", `aria-pressed="${Boolean(k.erledigt)}"`) + taste("loeschen", "korb", "Kommentar löschen"))
+        + text(key, "titel", k.titel, "Titel", "k-gross")
+        + `<div class="k-chipreihe">${ziele(k).map((x) => `<span class="k-chip kf" style="${zielFarbe(x)}"><button type="button" data-act="ziel" data-key="${esc(x.key)}">${zielZeichen(x)}<span>${esc(x.name)}</span></button></span>`).join("")}</div>`
+        + text(key, "text", k.text, "Kommentar")
+        + (k.abstrakt ? `<h4>Abstrakt</h4>${text(key, "abstrakt", k.abstrakt, "Abstrakt")}` : "")
+        + (k.konkret?.length ? `<h4>Konkret</h4><div class="k-konkret">${k.konkret.map((t, i) => teil(i, t)).join("")}</div>` : "")
+        + `<h4>Antwort</h4>${text(key, "antwort", k.antwort, "Antwort", "k-notizfeld k-antwort")}`
+        + `<div class="k-stand" role="group" aria-label="Gewicht">${Object.entries(K.GEWICHTE).map(([g, name]) => `<button type="button" data-act="gewicht" data-gewicht="${g}" aria-pressed="${String(k.gewicht || 2) === g}">${name}</button>`).join("")}</div>`;
+    },
+    kommentare() {
+      const alle = m().kommentare;
+      const offen = alle.filter((k) => !k.erledigt);
+      const fertig = alle.filter((k) => k.erledigt);
+      return kopf(`Kommentare<small>${offen.length}</small>`, taste("schicht", z.a.kommentare ? "auge" : "augezu", z.a.kommentare ? "In der Karte ausblenden" : "In der Karte einblenden", 'data-schicht="kommentare"'))
+        + Object.entries(K.GEWICHTE).map(([g, name]) => {
+          const liste = offen.filter((k) => String(k.gewicht || 2) === g);
+          return liste.length ? `<h4>${name}</h4><ul class="k-liste">${liste.map((k) => kommentarZeile(k, { mitZiel: true })).join("")}</ul>` : "";
+        }).join("")
+        + (fertig.length ? `<details class="k-entschieden"><summary>Erledigt</summary><ul class="k-liste">${fertig.map((k) => kommentarZeile(k, { mitZiel: true })).join("")}</ul></details>` : "")
+        + (alle.length ? "" : '<p class="k-leer">Keine Kommentare</p>');
     },
     aenderungen() {
       const liste = K.aenderungen(z.saetze());
@@ -221,7 +267,9 @@ export function tafeln(z) {
       const punkte = m().punkte.filter((p) => z.gesucht?.has(p.id));
       const folge = new Map(m().kapitel.map((k, i) => [k.id, i]));
       punkte.sort((a, b) => (folge.get(a.ort) ?? 999) - (folge.get(b.ort) ?? 999) || (a.rang ?? 0) - (b.rang ?? 0));
-      return kopf(`„${esc(z.frage)}“<small>${punkte.length}</small>`) + bogen(punkte);
+      const dazu = K.sucheKommentare(m(), z.frage);
+      return kopf(`„${esc(z.frage)}“<small>${punkte.length + dazu.length}</small>`) + bogen(punkte)
+        + (dazu.length ? `<h4>Kommentare</h4><ul class="k-liste">${dazu.map((k) => kommentarZeile(k, { mitZiel: true })).join("")}</ul>` : "");
     },
   };
 }

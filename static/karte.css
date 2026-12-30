@@ -181,6 +181,23 @@ body.karte-an .inhalt{box-shadow:var(--shadow)}
 @keyframes k-leuchten{0%,55%{background:var(--mark-bg)}100%{background:transparent}}
 .k-punkt.leuchtet .k-inhalt::before{animation:k-leuchten 1.3s ease-out}
 
+/* Kommentare: eine kleine Sprechblase oben am Zeichen, am Kapitel und am Namen einer Bahn */
+.k-blase{display:flex;border:0;padding:0;background:transparent;color:var(--custom-ink);cursor:pointer;flex:none}
+.k-blase svg{width:11px;height:11px;fill:currentColor;stroke:var(--bg);stroke-width:2;paint-order:stroke;overflow:visible}
+.k-punkt .k-blase{position:absolute;left:calc(var(--px) + 1px);top:calc(var(--py) - 17px);width:17px;height:15px;padding:2px 3px}
+.k-kap .k-blase{position:absolute;left:1px;top:7px;padding:2px}
+.k-blase:hover svg{transform:scale(1.25)}
+.k-kommentar > svg{align-self:flex-start;width:14px;height:14px;margin-top:.2rem;color:var(--custom-ink);flex:none}
+.aus .k-kommentar > svg{color:var(--muted);opacity:.5}
+.k-kommentare{margin:.5rem 0 .3rem;border-left:2px solid var(--custom-ink);padding-left:.7rem}
+.k-beantwortet{flex:none!important;align-self:center;color:var(--muted)}
+.k-beantwortet svg{width:13px;height:13px}
+.k-kommentarneu{width:auto;border:0;background:transparent;padding:.1rem 0;font-size:.8rem}
+.k-kommentarneu:hover{color:var(--ink)}
+.k-chip > button > svg{width:13px;height:13px;color:var(--muted)}
+.k-tafel .k-chip > button > span{max-width:15rem;overflow:hidden;text-overflow:ellipsis;line-height:1.3}
+.k-konkret .k-eingabe{padding-left:1.1rem;background:radial-gradient(circle at .5rem .92rem,var(--custom-ink) 2.2px,transparent 2.7px) no-repeat}
+
 /* Ziehen */
 .k-punkt.zieht,[data-zieh].zieht{opacity:.3!important}
 .k-zieht,.k-zieht *{cursor:grabbing!important;user-select:none}
@@ -359,6 +376,9 @@ body.karte-an .inhalt{box-shadow:var(--shadow)}
 .k-m.handyname{line-height:23px}
 .k-handy .k-kapname small{font-size:.8rem}
 .k-handy .k-offen{display:none}
+.k-handy .k-punkt .k-blase{top:calc(var(--py) - 24px);left:calc(var(--px) - 1px);width:24px;height:22px;padding:5px 6px}
+.k-handy .k-kap .k-blase{left:10px;top:13px;padding:3px}
+.k-handy .k-blase svg{width:13px;height:13px}
 .k-handy .k-knoten:not(.klein){width:12px;height:12px;margin:-6px 0 0 -6px}
 .k-handy .k-inhalt{top:calc(var(--py) - 10.5px);right:8px}
 .k-handy .k-inhalt:has(> .k-marke){margin-top:-16px}
@@ -374,8 +394,9 @@ body.karte-an .inhalt{box-shadow:var(--shadow)}
 .k-handy [data-griff]{display:none}
 .k-handy > .k-leiste{justify-content:space-between;gap:.25rem;padding-inline:.4rem}
 .k-handy .k-sicht{margin:0}
-.k-handy .k-leiste .k-taste{width:2.4rem;height:2.6rem}
-@media (max-width:375px){ .k-detail svg{display:none} }
+.k-handy .k-leiste .k-taste{width:2.35rem;height:2.6rem}
+.k-handy .k-detail{padding:0}
+@media (max-width:430px){ .k-detail svg{display:none} .k-handy > .k-leiste{gap:.1rem} .karte.k-handy .k-leiste .seg-group button{padding:.2rem .5rem} }
 .k-handy .k-leiste .k-taste svg{width:21px;height:21px}
 .k-handy .k-leiste .seg-group button{min-height:2.3rem;padding:.2rem .7rem}
 .k-handy .k-leiste .seg-group button span{display:none}
