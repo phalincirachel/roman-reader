@@ -47,6 +47,13 @@ body.karte-an .inhalt{box-shadow:var(--shadow)}
 .k-kopf.ohne-gruppen.mit-linien{height:8.4rem}
 .k-namen{position:absolute;inset:0}
 .k-ecke{position:sticky;left:0;z-index:2;height:100%;background:var(--bg);border-right:1px solid var(--line)}
+.k-ecke{container-type:inline-size}
+.k-folge{position:absolute;left:14px;right:12px;bottom:.4rem;display:flex;gap:.8rem}
+.k-folge button{display:inline-flex;align-items:center;gap:.3rem;min-width:0;height:1.6rem;border:0;border-bottom:2px solid transparent;padding:0 1px;background:transparent;color:var(--muted);font-size:.78rem;cursor:pointer}
+.k-folge button:hover{color:var(--ink)}
+.k-folge button[aria-pressed="true"]{color:var(--ink);border-color:var(--accent)}
+.k-folge svg{width:14px;height:14px;flex:none}
+@container (max-width:174px){ .k-folge span{display:none} .k-folge button{padding:0 .45rem} .k-folge svg{width:16px;height:16px} }
 .k-gruppe{position:absolute;left:0;top:.2rem;height:1.35rem;padding:0 5px 0 4px}
 .k-gruppe button{display:block;width:100%;height:100%;border:0;border-bottom:1px solid var(--line);background:transparent;padding:0;text-align:left;font-size:.7rem;color:var(--muted);cursor:pointer;overflow:hidden}
 .k-gruppe span{display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
@@ -338,6 +345,9 @@ body.karte-an .inhalt{box-shadow:var(--shadow)}
 .k-chips .k-chip{flex:none;min-height:2.1rem;padding:0 .7rem;font-size:.84rem}
 .k-chip[aria-pressed="true"]{border-color:var(--f,var(--accent));background:color-mix(in srgb,var(--f,var(--accent)) 13%,transparent)}
 .k-chips .k-alle{position:sticky;left:0;z-index:1;padding:0 .5rem;background:var(--surface)}
+.k-chips .k-zeit{padding:0 .55rem;color:var(--muted)}
+.k-chips .k-zeit[aria-pressed="true"]{color:var(--accent)}
+.k-chips .k-zeit svg{width:18px;height:18px}
 .k-chips .k-alle svg{width:15px;height:15px}
 .k-handy .k-spalte{background:none;border:0;pointer-events:none}
 .k-handy .k-spalte button{pointer-events:auto}

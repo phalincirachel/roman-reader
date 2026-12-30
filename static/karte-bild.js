@@ -85,8 +85,8 @@ export function berechne(m, a, { breite, handy = false, messen, ab = 0, gewaehlt
   for (const w of m.wahlen.values()) {
     if (w.gewaehlt || (w.wege || []).filter((x) => !x.weg).length < 2) continue;
     const punkte = m.punkte.filter((p) => p.wahl?.some((r) => r.startsWith(`${w.id}/`)));
-    const folge = m.kapitel.map((k) => k.id);
-    const erster = [...punkte].sort((x, y) => folge.indexOf(x.ort) - folge.indexOf(y.ort) || (x.rang ?? 0) - (y.rang ?? 0))[0];
+    const folge = (id) => m.zeilen.get(id)?.nr ?? -1; // immer wie im Roman: die Entscheidung wandert beim Umordnen nicht
+    const erster = [...punkte].sort((x, y) => folge(x.ort) - folge(y.ort) || (x.rang ?? 0) - (y.rang ?? 0))[0];
     const ort = m.zeilen.has(w.ort) ? w.ort : erster?.ort;
     const bahn = (a.sicht === "figuren" && nach.get(`figur:${w.figur}`)) || (erster && bahnVon(erster, a, nach));
     if (!ort || !bahn) continue;

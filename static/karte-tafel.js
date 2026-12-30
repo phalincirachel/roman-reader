@@ -21,6 +21,7 @@ const ICON = {
   winkel: pfad("M8 10l4 4 4-4"),
   korb: pfad("M4.5 6.5h15M9.5 6V4h5v2M6.5 6.5l1 13.5h9l1-13.5M10 10.5v6M14 10.5v6"),
   buch: pfad("M12 6.5C10 5 7 4.5 4 5v13.5c3-.5 6 0 8 1.5 2-1.5 5-2 8-1.5V5c-3-.5-6 0-8 1.5ZM12 6.5V20"),
+  uhr: `<circle cx="12" cy="12" r="8.2"/>${pfad("M12 7.2V12l3.2 2")}`,
   haken: pfad("m5 12.5 4.5 4.5L19 7.5"),
   schere: `<circle cx="6" cy="6.5" r="2.5"/><circle cx="6" cy="17.5" r="2.5"/>${pfad("M8.2 8 20 17M8.2 16 20 7")}`,
   auf: pfad("M12 19V5.5M6 11l6-6 6 6"),

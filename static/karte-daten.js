@@ -200,7 +200,7 @@ export function kapitelName(titel) {
   const m = /^\s*(?:\?|löschen\?)?\s*S\s+(\d{4})(?:\s+(\d{1,2}))?\s*(?:[-–:]\s*)?(.*)$/iu.exec(titel || "");
   if (!m) return { jahr: null, zeit: "", name: String(titel || "").trim() || "(ohne Titel)" };
   const monat = m[2] ? MONATE[Number(m[2]) - 1] : "";
-  return { jahr: Number(m[1]), zeit: monat ? `${monat} ${m[1]}` : m[1], name: m[3].trim() || m[1] };
+  return { jahr: Number(m[1]), monat: monat ? Number(m[2]) : 0, zeit: monat ? `${monat} ${m[1]}` : m[1], name: m[3].trim() || m[1] };
 }
 
 const nachRang = (a, b) => (a.rang ?? 0) - (b.rang ?? 0) || String(a.id).localeCompare(String(b.id));
@@ -237,7 +237,11 @@ export function istOffen(punkt, wahlen) {
  * Baut aus den Sätzen und der Kapitelfolge des Romans das Modell der Karte.
  * kapitelfolge: [{ id, title, kind }] in der Reihenfolge der Anordnung.
  */
-export function modell(saetze, kapitelfolge) {
+/**
+ * chronologisch: Kapitel nach der Zeit der Handlung statt in der Reihenfolge des Romans. Jahre vor dem Romanbeginn
+ * (ab, aus der Kopfzeile) stehen dann in Jahrzehnten vorn. Punkte und Orte bleiben dieselben, es ändert sich nur die Anordnung.
+ */
+export function modell(saetze, kapitelfolge, { chronologisch = false, ab = 0 } = {}) {
   const liste = [...saetze];
   const figuren = new Map(alle(liste, "figur").map((f) => [f.id, f]));
   const gruppen = alle(liste, "gruppe").map((g) => ({ ...g, figuren: [...figuren.values()].filter((f) => f.gruppe === g.id) }));
@@ -254,7 +258,7 @@ export function modell(saetze, kapitelfolge) {
     const id = String(k.id);
     const szene = k.kind === "szene" && !/löschen/i.test(k.title);
     if (!szene && !orte.has(id)) continue;
-    kapitel.push({ id, titel: k.title, ...kapitelName(k.title), satz: zuKapitel.get(id) || null, punkte: [], geister: [] });
+    kapitel.push({ id, titel: k.title, nr: kapitel.length, ...kapitelName(k.title), satz: zuKapitel.get(id) || null, punkte: [], geister: [] });
   }
   const zeilen = new Map(kapitel.map((k) => [k.id, k]));
   const ohneOrt = { id: "", titel: "", jahr: null, zeit: "", name: "Ohne Ort", satz: null, punkte: [], geister: [] };
@@ -271,8 +275,39 @@ export function modell(saetze, kapitelfolge) {
     if (t || !teile.length) teile.push({ id: t?.id || "anfang", name: t?.name || "", offen: Boolean(t?.offen), kapitel: [] });
     teile.at(-1).kapitel.push(k);
   }
+  if (chronologisch) teile.splice(0, teile.length, ...nachZeit(kapitel, teile, ab));
   if (ohneOrt.punkte.length) teile.push({ id: "ohne", name: "Ohne Ort", kapitel: [ohneOrt] });
   return { figuren, gruppen, straenge, wahlen, kapitel, zeilen, teile, punkte, ohneOrt };
+}
+
+/** Ordnet `kapitel` nach Jahr und Monat (Gleichzeitiges wie im Roman) und liefert die Abschnitte dazu. */
+function nachZeit(kapitel, teile, ab) {
+  const teilVon = new Map(teile.flatMap((t) => t.kapitel.map((k) => [k, t])));
+  const wann = new Map();
+  let zuletzt = 0; // ein Kapitel ohne Jahr bleibt bei seinem Vorgänger
+  for (const k of kapitel) {
+    if (k.jahr) zuletzt = k.jahr * 100 + k.monat;
+    wann.set(k, zuletzt);
+  }
+  kapitel.sort((a, b) => wann.get(a) - wann.get(b) || a.nr - b.nr);
+  const aus = [];
+  const zahl = new Map();
+  let bisher = null;
+  for (const k of kapitel) {
+    const jahr = Math.floor(wann.get(k) / 100);
+    const t = jahr < ab ? null : teilVon.get(k);
+    const id = t ? t.id : `jahre${Math.floor(jahr / 10) * 10}`;
+    if (id !== bisher) {
+      bisher = id;
+      const n = (zahl.get(id) || 0) + 1; // springt ein Teil in der Zeit, kommt er mehrmals vor
+      zahl.set(id, n);
+      aus.push({ id: n > 1 ? `${id}~${n}` : id, name: t ? t.name : String(jahr), offen: Boolean(t?.offen) && n === 1, von: jahr, chronik: !t, kapitel: [] });
+    }
+    const teil = aus.at(-1);
+    teil.kapitel.push(k);
+    if (teil.chronik && jahr !== teil.von) teil.name = `${teil.von}–${jahr}`;
+  }
+  return aus;
 }
 
 /** Rang für einen Punkt an der Stelle `index` in einer sortierten Liste. */

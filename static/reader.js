@@ -1479,14 +1479,17 @@ function verwirfSitzung(s) {
 
 let wartendeRettung = null;
 
+const schreibtGerade = () => Boolean(document.activeElement?.closest?.("#doc .ed"));
+
 /** Rettungskopien geschlossener Fenster wieder in ihre Felder bringen und speichern (je Feld und Datei eine). */
-async function rettungEinspielen({ spaeterSenden = false } = {}) {
+async function rettungEinspielen({ spaeterSenden = false, imBetrieb = false } = {}) {
   let wieder = 0;
   const material = [];
   const offen = [];
   for (const kopie of await rettungskopien.verwaiste()) {
     const { key, wert: r } = kopie;
     if (rettungVergeblich.has(kopie.platz)) continue;
+    if (imBetrieb && schreibtGerade()) break; // der Rest kommt danach
     if (r.art === "datei") {
       if (materialSitzungen.has(r.datei) || material.some((m) => m.datei === r.datei)) continue; // danach (rettungNachsehen)
       rettungskopien.annehmen(kopie);
@@ -1515,7 +1518,7 @@ async function rettungEinspielen({ spaeterSenden = false } = {}) {
       rettungVergeblich.add(kopie.platz);
       continue; // jetzt nicht lesbar – die Kopie bleibt für das nächste Mal
     }
-    if (sitzungen.has(key)) continue; // inzwischen wird hier geschrieben
+    if (sitzungen.has(key) || (imBetrieb && schreibtGerade())) continue; // inzwischen wird hier geschrieben
     rettungskopien.annehmen(kopie);
     if (gleicherText(fieldText(entry, r.feld), r.jetzt, r.feld)) {
       rettung.loeschen(key); // ist schon gespeichert
@@ -1543,11 +1546,17 @@ async function rettungEinspielen({ spaeterSenden = false } = {}) {
 
 /** Im Betrieb: Schloss ein anderes Fenster mit Ungespeichertem, wird das hier gespeichert und gezeigt. */
 async function rettungNachsehen() {
-  if (wartendeRettung || !rettungskopien.fremde || sitzungen.size || materialSitzungen.size
-      || document.activeElement?.closest?.("#doc .ed")
-      || (await rettungskopien.verwaiste()).every((k) => rettungVergeblich.has(k.platz))) return;
-  await rettungEinspielen();
-  if (sitzungen.size || materialSitzungen.size) await reloadBook(true);
+  if (wartendeRettung || !rettungskopien.fremde || sitzungen.size || materialSitzungen.size || schreibtGerade()) return;
+  await rettungEinspielen({ imBetrieb: true });
+  // Zeigen ohne zu laden: Wer inzwischen ins Feld klickt, darf es nicht verlieren (Material zeigt materialRettung selbst)
+  if (!sitzungen.size || schreibtGerade()) return;
+  const v = state.view;
+  const y = window.scrollY;
+  if (v?.mode === "kapitel") showChapter(v.id, { restore: y, toHit: false });
+  else if (v?.mode === "gesamt") {
+    const position = capturePosition();
+    showWhole(position?.id, { offset: position?.offset });
+  } else if (v?.mode === "zettel") await showZettel(v.id, { restore: y });
 }
 
 /** Nach dem ersten GitHub-Abgleich beim Wiederöffnen: nur noch wirklich fehlende Rettungskopien senden. */

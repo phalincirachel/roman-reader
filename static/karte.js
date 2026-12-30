@@ -13,7 +13,7 @@ import { esc, icon, knoten, tafeln } from "./karte-tafel.js";
 import { rand, ziehen } from "./griff.js";
 
 const TAFEL = { min: 280, auto: 380, max: 760 };
-const ANFANG = { sicht: "figuren", offen: {}, breite: {}, aus: {}, teile: {}, hoehen: {}, kap: null, detail: DETAIL.auto, orte: true, chronik: true, aeste: false, nur: [] };
+const ANFANG = { sicht: "figuren", folge: "roman", offen: {}, breite: {}, aus: {}, teile: {}, hoehen: {}, kap: null, detail: DETAIL.auto, orte: true, chronik: true, aeste: false, nur: [] };
 const grenzen = (wert, { min, max }) => Math.min(max, Math.max(min, wert));
 
 /**
@@ -173,19 +173,25 @@ export function karteEinrichten(wurzel, leiste, h) {
   /** Platz für die Karte ohne Rollbalken; die Tafel zählt nicht mit, sonst verschöbe sich beim Öffnen alles. */
   const planBreite = () => wurzel.clientWidth - (feld.offsetWidth - feld.clientWidth);
 
+  const modellLesen = () => K.modell(ablage.saetze.values(), h.kapitel(), { chronologisch: a.folge === "zeit", ab: chronikEnde() });
+
   /** Alles neu berechnen und weich dorthin bewegen. dauer 0: sofort (beim Ziehen von Rändern). */
   function zeichnen({ dauer = 260, anker = null, modell = true } = {}) {
     clearTimeout(zeichnenTimer);
     if (!aktiv || !ablage.geladen) return;
-    if (modell || !m) m = K.modell(ablage.saetze.values(), h.kapitel());
+    if (modell || !m) m = modellLesen();
     gesucht = frage ? new Set(K.sucheIn(m, frage).map((p) => p.id)) : null;
     if (!bild) {
       feld.classList.remove("laedt");
       bild = new Bild(feld, HTML);
       bild.fertig = () => bezugZeigen(auswahl);
       bild.zusatz = zusatz;
-      $(".k-ecke").innerHTML = '<span class="k-griff x" data-griff="kap" role="separator" aria-orientation="vertical" aria-label="Breite der Kapitelspalte"></span>';
+      $(".k-ecke").innerHTML = '<div class="k-folge" role="group" aria-label="Reihenfolge der Kapitel">'
+        + `<button type="button" data-act="folge" data-folge="roman" title="Wie im Roman">${icon("buch")}<span>Roman</span></button>`
+        + `<button type="button" data-act="folge" data-folge="zeit" title="Nach der Zeit der Handlung">${icon("uhr")}<span>Chronologisch</span></button></div>`
+        + '<span class="k-griff x" data-griff="kap" role="separator" aria-orientation="vertical" aria-label="Breite der Kapitelspalte"></span>';
     }
+    for (const knopf of $$(".k-folge [data-folge]")) knopf.setAttribute("aria-pressed", String(knopf.dataset.folge === a.folge));
     const handy = h.istHandy();
     wurzel.classList.toggle("k-handy", handy);
     const lage = berechne(m, a, { breite: planBreite(), handy, messen, ab: chronikEnde(), gewaehlt: auswahl, zweige });
@@ -225,7 +231,8 @@ export function karteEinrichten(wurzel, leiste, h) {
       bild.kopf.append(zeile);
     }
     const chip = (key, name, farbe) => `<button type="button" class="k-chip kf" data-act="nur" data-bahn="${esc(key)}" aria-pressed="${a.nur.includes(key)}" ${farbe ? `style="--h:${esc(farbe)};--d:${esc(K.dunkleFarbe(farbe))}"` : ""}>${farbe ? "<i></i>" : ""}${esc(name)}</button>`;
-    const html = (a.nur.length ? `<button type="button" class="k-chip k-alle" data-act="alle" aria-label="Alle zeigen">${icon("zu")}</button>` : "")
+    const html = `<button type="button" class="k-chip k-zeit" data-act="folge" data-folge="${a.folge === "zeit" ? "roman" : "zeit"}" aria-pressed="${a.folge === "zeit"}" title="Chronologisch" aria-label="Chronologisch">${icon("uhr")}</button>`
+      + (a.nur.length ? `<button type="button" class="k-chip k-alle" data-act="alle" aria-label="Alle zeigen">${icon("zu")}</button>` : "")
       + (a.sicht === "konflikte" ? [...m.straenge.values()].filter((s) => !istAus(a, "strang", s.id)).map((s) => chip(`strang:${s.id}`, s.name))
         : m.gruppen.flatMap((g) => g.figuren.filter((f) => !istAus(a, "figur", f.id)).map((f) => chip(`figur:${f.id}`, f.kurz || f.name, f.farbe || "#777777")))).join("");
     if (zeile.dataset.html === html) return;
@@ -755,6 +762,16 @@ export function karteEinrichten(wurzel, leiste, h) {
       if (a.sicht === el.dataset.sicht) return;
       ansichtSetzen(() => { a.sicht = el.dataset.sicht; a.nur = []; });
     },
+    folge(el) {
+      if (a.folge === el.dataset.folge) return;
+      const kap = (auswahl && satz(`punkt:${auswahl}`)?.ort) || kapitelImBild(); // was man gerade ansieht, bleibt im Bild
+      a.folge = el.dataset.folge;
+      m = modellLesen();
+      const teil = m.teile.find((t) => t.kapitel.some((k) => k.id === kap));
+      if (teil && h.istHandy()) a.teile[teil.id] = 1;
+      ansichtSetzen(() => {}, { anker: `z:kapitel:${kap}`, dauer: 420 });
+      if (blatt) tafelZeichnen();
+    },
     neu: (el) => neuerPunkt({ kap: el.dataset.kap, figur: el.dataset.figur }),
     hier: () => neuerPunkt(JSON.parse(hier.dataset.stelle)),
     figur: (el) => tafelAuf("figur", el.dataset.figur, { weiter: tafel.contains(el) }),
@@ -1050,7 +1067,7 @@ export function karteEinrichten(wurzel, leiste, h) {
     const id = el.closest("[data-teil]").dataset.teil;
     const kapitel = bild.lage.zeilen.filter((x) => x.art === "kapitel" && x.teil.id === id);
     // wie hoch der Teil ist, wenn er ganz offen steht
-    const probe = berechne(K.modell(ablage.saetze.values(), h.kapitel()), { ...a, teile: { ...a.teile, [id]: 1 } }, { breite: planBreite(), handy: h.istHandy(), messen, ab: chronikEnde() });
+    const probe = berechne(modellLesen(), { ...a, teile: { ...a.teile, [id]: 1 } }, { breite: planBreite(), handy: h.istHandy(), messen, ab: chronikEnde() });
     const ganz = probe.zeilen.filter((x) => x.art === "kapitel" && x.teil.id === id).reduce((n, x) => n + x.h, 0);
     const jetzt = kapitel.reduce((n, x) => n + x.h, 0);
     return { achse: "y", wert: jetzt, anker: `z:teil:${id}`,
