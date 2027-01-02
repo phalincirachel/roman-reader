@@ -109,6 +109,7 @@ body.karte-an .inhalt{box-shadow:var(--shadow)}
 .k-chronik .k-kapt{font-weight:500;font-style:italic}
 .k-kapname:hover .k-kapt{color:var(--accent)}
 .k-kap.gewaehlt{box-shadow:inset 2px 0 0 var(--accent)}
+.k-kap.in-frage{box-shadow:inset 2px 0 0 color-mix(in srgb,var(--accent) 38%,transparent)}
 .k-kap.ziel{background:color-mix(in srgb,var(--accent) 9%,var(--bg))}
 .k-kern{margin:0;color:var(--muted);font-size:.74rem;line-height:15px;display:-webkit-box;-webkit-line-clamp:var(--zk,2);-webkit-box-orient:vertical;overflow:hidden}
 .k-offen{position:absolute;right:5px;top:7px;min-width:14px;height:14px;padding:0 3px;border:1px dashed var(--muted);border-radius:8px;font-size:.6rem;line-height:12px;text-align:center;color:var(--muted)}
@@ -171,6 +172,8 @@ body.karte-an .inhalt{box-shadow:var(--shadow)}
 .k-wahl .k-gabel{position:absolute;left:var(--px);top:var(--py);width:18px;height:18px;margin:-9px 0 0 -9px;display:flex;align-items:center;justify-content:center;border-radius:50%;background:var(--bg);color:var(--f)}
 .k-wahl .k-gabel svg{width:15px;height:15px;stroke-width:2}
 .k-wahl .k-titel{color:color-mix(in srgb,var(--f) 72%,var(--ink));font-weight:600}
+.k-wahl.k-geist .k-titel{color:var(--muted);font-weight:400}
+.k-wahl.k-geist .k-gabel svg{width:13px;height:13px;stroke-width:1.6;stroke-dasharray:2.5 2.5}
 .mit-fokus .k-punkt:not(.im-fokus){opacity:.22}
 .mit-fokus .k-punkt:is(:hover,:focus-visible){opacity:1}
 .k-schnell{position:absolute;right:-3px;top:-4px;display:none;background:var(--surface);border:1px solid var(--line);border-radius:7px;box-shadow:0 2px 8px rgba(30,28,25,.12)}
@@ -178,6 +181,9 @@ body.karte-an .inhalt{box-shadow:var(--shadow)}
 .k-schnell button:hover{color:var(--ink);background:var(--surface-2)}
 .k-schnell svg{width:14px;height:14px}
 .k-geist:is(:hover,:focus-within,.gewaehlt) .k-schnell{display:flex}
+/* In einer schmalen Bahn steht es neben dem Zeichen und nur unter der Maus, sonst verdeckt es Zeichen und Nachbarn */
+.k-geist.klein .k-schnell{left:calc(var(--px) + 11px);right:auto;top:calc(var(--py) - 12px)}
+.k-geist.klein:not(:hover,:focus-within) .k-schnell{display:none}
 @keyframes k-leuchten{0%,55%{background:var(--mark-bg)}100%{background:transparent}}
 .k-punkt.leuchtet .k-inhalt::before{animation:k-leuchten 1.3s ease-out}
 
@@ -294,9 +300,20 @@ body.karte-an .inhalt{box-shadow:var(--shadow)}
 .k-wege .raus .k-eingabe{opacity:.55}
 .k-wege .ist b{color:var(--accent);font-weight:600}
 .k-wo{display:block;margin:-.25rem 0 .1rem 1.35rem}
-.k-wege .k-klein{margin-left:.95rem;width:calc(100% - .55rem)}
+.k-wege .k-eingabe{margin-left:.95rem;width:calc(100% - .55rem)}
 .k-rat{color:var(--custom-ink)}
 .k-rat svg{width:13px;height:13px;fill:currentColor}
+.k-ratkopf{display:flex;align-items:center;gap:.35rem}
+.k-tafel .k-ratkopf{color:var(--ink);font-size:.84rem}
+.k-ratkopf > svg{width:14px;height:14px;color:var(--accent)}
+.k-amstueck{white-space:nowrap}
+.k-tipp .k-rat{display:inline-flex;margin-left:.15rem;vertical-align:-2px}
+.k-wahlzeile > svg{align-self:flex-start;flex:none;width:14px;height:14px;margin-top:.2rem;color:var(--f)}
+.k-wege b[data-act]{cursor:pointer}
+.k-wege b[data-act]:hover{color:var(--accent)}
+.k-wofrage{display:flex;align-items:flex-start;gap:.35rem;margin-top:.3rem}
+.k-wofrage > svg{flex:none;width:15px;height:15px;margin-top:.22rem;color:var(--accent)}
+.k-wofrage .k-orteknoepfe{padding-left:0}
 /* verschwindet gerade: fängt keine Klicks mehr ab */
 .k-geht,.k-geht *{pointer-events:none!important}
 .k-ziehbar,[data-zieh]{cursor:grab;user-select:none;-webkit-user-select:none}

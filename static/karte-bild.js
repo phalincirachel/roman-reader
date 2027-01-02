@@ -66,7 +66,8 @@ export function punktZeigen(p, a) {
  *   messen   (anfragen) -> Map(Schlüssel -> Zeilenzahl); Anfrage: { key, art, text, breite }
  *   ab       erstes Jahr des Romans (davor: Chronik)
  *   zweige   (Bahn) -> soll sie ihre Abzweigungen zeigen? Sonst hat jede Bahn genau eine Linie.
- *   gewaehlt Kennung des gewählten Punkts: seine möglichen Orte sind auch in schmalen Bahnen zu sehen
+ *   gewaehlt Schlüssel des gewählten Punkts oder der offenen Entscheidung: ihre möglichen Orte sind auch in schmalen Bahnen zu sehen
+ * Ein Zeichen mit `ort` steht für ein weiteres mögliches Kapitel (punkt: Art „geist“, Entscheidung: Art „wahl“).
  */
 export function berechne(m, a, { breite, handy = false, messen, ab = 0, gewaehlt = null, zweige = () => false }) {
   const M = handy ? MASSE.handy : MASSE.laptop;
@@ -81,18 +82,10 @@ export function berechne(m, a, { breite, handy = false, messen, ab = 0, gewaehlt
   const zeilen = [];
   const inBahn = new Map(bahnen.map((b) => [b.key, []])); // Punkte jeder Bahn in Lesereihenfolge
   const beteiligt = new Map(bahnen.map((b) => [b.key, []]));
-  const wahlOrte = new Map(); // Kapitel -> offene Entscheidungen, die dort fallen
-  for (const w of m.wahlen.values()) {
-    if (w.gewaehlt || (w.wege || []).filter((x) => !x.weg).length < 2) continue;
-    const punkte = m.punkte.filter((p) => p.wahl?.some((r) => r.startsWith(`${w.id}/`)));
-    const folge = (id) => m.zeilen.get(id)?.nr ?? -1; // immer wie im Roman: die Entscheidung wandert beim Umordnen nicht
-    const erster = [...punkte].sort((x, y) => folge(x.ort) - folge(y.ort) || (x.rang ?? 0) - (y.rang ?? 0))[0];
-    const ort = m.zeilen.has(w.ort) ? w.ort : erster?.ort;
-    const bahn = (a.sicht === "figuren" && nach.get(`figur:${w.figur}`)) || (erster && bahnVon(erster, a, nach));
-    if (!ort || !bahn) continue;
-    if (!wahlOrte.has(ort)) wahlOrte.set(ort, []);
-    wahlOrte.get(ort).push({ w, bahn });
-  }
+  const wahlBahn = (w) => {
+    const erster = K.wahlPunkte(w, m)[0];
+    return (a.sicht === "figuren" && nach.get(`figur:${w.figur}`)) || (erster && bahnVon(erster, a, nach));
+  };
   for (const teil of m.teile) {
     const kapitel = teil.kapitel.filter(kapitelZeigen);
     if (!kapitel.length) continue;
@@ -105,7 +98,10 @@ export function berechne(m, a, { breite, handy = false, messen, ab = 0, gewaehlt
         if (!felder.has(bahn.key)) felder.set(bahn.key, []);
         felder.get(bahn.key).push(item);
       };
-      for (const { w, bahn } of wahlOrte.get(k.id) || []) dazu(bahn, { key: `wahl:${w.id}`, art: "wahl", wahl: w, bahn, titel: w.name });
+      for (const { wahl: w, ort } of k.wahlen) {
+        const bahn = (!ort || a.orte) && wahlBahn(w);
+        if (bahn) dazu(bahn, { key: `wahl:${w.id}${ort ? `@${k.id}` : ""}`, art: "wahl", wahl: w, ort, bahn, titel: w.name });
+      }
       for (const p of k.punkte) {
         if (!punktZeigen(p, a)) continue;
         const bahn = bahnVon(p, a, nach);
@@ -194,7 +190,7 @@ export function berechne(m, a, { breite, handy = false, messen, ab = 0, gewaehlt
     if (!item.bahn.offen || (d < 1 && !handy)) return { h: M.punkt, titel: 0, text: 0 };
     const w = textBreite(item);
     const marke = item.marke ? M.marke : 0;
-    if (item.art === "geist") return { h: M.geist, titel: 1, text: 0 };
+    if (item.ort) return { h: M.geist, titel: 1, text: 0 };
     const titel = d < 2 ? 1 : zeilenVon(item.schrift, item.titel, w);
     const text = d < 3 || !item.text ? 0 : Math.min(zeilenVon(`${handy ? "handy" : ""}text`, item.text, w), d >= DETAIL.max ? 99 : (d - 2) * 2);
     return { h: Math.max(M.punkt + 8, titel * M.titel + 2 * M.polster + marke) + (text ? text * M.text + 2 : 0), titel, text };
@@ -268,24 +264,27 @@ export function berechne(m, a, { breite, handy = false, messen, ab = 0, gewaehlt
     y += hoehe;
   }
   // Mögliche Orte in schmalen Bahnen nur zeigen, wenn es gerade um diesen Punkt geht
-  for (const item of items) if (item.art === "geist" && !item.bahn.offen && item.p.id !== gewaehlt) item.o = 0;
+  for (const item of items) if (item.ort && !item.bahn.offen && zeichenVon(item) !== gewaehlt) item.o = 0;
   for (const item of items) Object.assign(item, { x: item.bahn.x, w: item.bahn.w });
   return { m, a, handy, M, bahnen, zeilen, items, nach, breite: gesamt, hoehe: y, kap: kapBreite,
     punkte: new Map(items.filter((i) => i.art === "punkt").map((i) => [i.p.id, i])) };
 }
+
+/** Der Satz, für den ein Zeichen im Bild steht. */
+export const zeichenVon = (item) => (item.wahl ? `wahl:${item.wahl.id}` : `punkt:${item.p.id}`);
 
 const kapText = (k) => `${k.name} ${k.zeit || ""}`;
 
 /** Abstand der Linie (Mitte des Zeichens) vom oberen Rand eines Punkts. */
 function mitteVon(item, M) {
   if (!item.stufe.titel) return item.h / 2;
-  if (item.art === "geist") return Math.min(item.h / 2, M.geist / 2);
+  if (item.ort) return Math.min(item.h / 2, M.geist / 2);
   return Math.min(item.h - 6, M.polster + (item.marke ? M.marke : 0) + M.titel / 2 + (item.stufe.titel === 1 && !item.stufe.text && !item.marke ? (M.punkt + 8 - M.titel) / 2 - M.polster : 0));
 }
 
-const RANG = { wahl: 0, punkt: 1, geist: 2 };
-const ordne = (liste) => [...liste].sort((x, y) => RANG[x.art] - RANG[y.art]);
-const handyReihe = (liste) => [...liste].sort((x, y) => RANG[x.art] - RANG[y.art] || (x.p?.rang ?? 0) - (y.p?.rang ?? 0));
+const rang = (item) => (item.ort ? 2 : item.art === "wahl" ? 0 : 1);
+const ordne = (liste) => [...liste].sort((x, y) => rang(x) - rang(y));
+const handyReihe = (liste) => [...liste].sort((x, y) => rang(x) - rang(y) || (x.p?.rang ?? 0) - (y.p?.rang ?? 0));
 /** Handy: anfangs ist nur der Teil offen, der in der Datei als offen steht. */
 const ersterTeil = (m) => (m.teile.find((t) => t.offen) || m.teile[0])?.id;
 
@@ -656,11 +655,11 @@ export class Bild {
       const el = this.#element(key, "div", this.punkte, "");
       const { titel, text } = item.stufe;
       const p = item.p;
-      el.className = `k-punkt kf k-${item.art}${titel ? "" : " klein"}${p?.wende && item.art === "punkt" ? " k-wende" : ""}${item.o ? "" : " verborgen"}${this.zusatz?.(item) || ""}`;
+      el.className = `k-punkt kf k-${item.art}${item.ort && item.wahl ? " k-geist" : ""}${titel ? "" : " klein"}${p?.wende && item.art === "punkt" ? " k-wende" : ""}${item.o ? "" : " verborgen"}${this.zusatz?.(item) || ""}`;
       el.dataset.bahn = item.bahn.key;
       if (item.art === "wahl") el.dataset.wahlid = item.wahl.id;
       else el.dataset.punkt = p.id;
-      if (item.art === "geist") el.dataset.geist = item.zeile.k.id;
+      if (item.ort) el.dataset.geist = item.zeile.k.id;
       farbeSetzen(el, this.html.farbe(item));
       el.style.width = `${item.w - (item.bahn.offen && !lage.handy ? 4 : 0)}px`;
       el.style.height = `${r1(item.h)}px`;

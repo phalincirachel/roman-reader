@@ -7,9 +7,12 @@
 //   gruppe   Figurengruppe
 //   figur    Name, Farbe, Rolle, Bogen
 //   strang   Konflikt, der mehrere Figuren verbindet
-//   wahl     eine offene Entscheidung mit mehreren Wegen
+//   wahl     eine Entscheidung mit mehreren Wegen: text = worum es geht, rat = empfohlener Weg, warum = weshalb dieser
 //   kapitel  Kern und Notiz zu einem Kapitel (id = Zettelnummer)
-//   punkt    Plotpunkt: Ort (Zettelnummer), Figuren (die erste führt), Strang, mögliche andere Orte
+//   punkt    Plotpunkt: Figuren (die erste führt), Strang
+//   kommentar  Einschätzung zur Dramaturgie: text, abstrakt, konkret (Vorschläge), antwort; zu = woran er hängt
+// Wohin etwas gehört (punkt, wahl, kommentar): ort = Zettelnummer des Kapitels. Ist das noch offen, ist ort das empfohlene,
+// und orte nennt die anderen möglichen: [{ id, warum }]. Weshalb gerade ort, steht beim Punkt in warum, sonst in ortwarum.
 // Was im Reader geändert wurde, steht im Satz selbst: neu:true, weg:true oder alt:{Feld: früherer Wert}.
 // reader/karte.py zeigt diese Änderungen und hakt sie ab, wenn sie eingearbeitet sind.
 // Reine Funktionen ohne Browser – auch mit Node testbar.
@@ -26,16 +29,16 @@ const FELDER = {
   gruppe: ["id", "name", "offen"],
   figur: ["id", "name", "kurz", "gruppe", "farbe", "schmal", "rolle", "bogen", "notiz"],
   strang: ["id", "name", "frage", "notiz"],
-  wahl: ["id", "name", "figur", "ort", "wege", "rat", "warum", "gewaehlt"],
+  wahl: ["id", "name", "figur", "ort", "ortwarum", "orte", "text", "wege", "rat", "warum", "gewaehlt"],
   kapitel: ["id", "kern", "notiz"],
   punkt: ["id", "ort", "rang", "titel", "text", "figuren", "strang", "stand", "wende", "tod", "orte", "warum", "wahl", "notiz"],
-  kommentar: ["id", "zu", "gewicht", "titel", "text", "abstrakt", "konkret", "antwort", "erledigt"],
+  kommentar: ["id", "zu", "gewicht", "titel", "ort", "ortwarum", "orte", "text", "abstrakt", "konkret", "antwort", "erledigt"],
 };
 const MARKEN = ["neu", "weg", "alt"];
 export const FELD_NAMEN = {
   name: "Name", kurz: "Kurzname", gruppe: "Gruppe", farbe: "Farbe", rolle: "Rolle", bogen: "Bogen", notiz: "Notiz", frage: "Frage",
   kern: "Kern", ort: "Ort", rang: "Reihenfolge", titel: "Titel", text: "Text", figuren: "Figuren", strang: "Strang", stand: "Stand",
-  wende: "Wendepunkt", tod: "Tod", orte: "Mögliche Orte", warum: "Begründung", wahl: "Variante", wege: "Wege", rat: "Empfehlung",
+  wende: "Wendepunkt", tod: "Tod", orte: "Mögliche Orte", ortwarum: "Warum hier", warum: "Begründung", wahl: "Variante", wege: "Wege", rat: "Empfehlung",
   gewaehlt: "Entscheidung", von: "Beginn", zu: "Zu", gewicht: "Gewicht", abstrakt: "Abstrakt", konkret: "Konkret", antwort: "Antwort",
   erledigt: "Erledigt",
 };
@@ -236,6 +239,24 @@ export function istOffen(punkt, wahlen) {
   });
 }
 
+/** Ist eine Entscheidung noch zu treffen? Kein Weg gewählt, mindestens zwei übrig. */
+export const wahlOffen = (w) => !w.gewaehlt && (w.wege || []).filter((x) => !x.weg).length > 1;
+
+/** Das Feld, in dem steht, weshalb etwas in seinem Kapitel steht. */
+export const warumHier = (satz) => (satz.t === "punkt" ? "warum" : "ortwarum");
+
+/** Alle Kapitel, in die etwas gehören könnte, mit Begründung: zuerst sein Ort, dann die anderen möglichen. */
+export const moegliche = (satz) => [...(satz.ort ? [{ id: satz.ort, warum: satz[warumHier(satz)] || "" }] : []), ...(satz.orte || [])];
+
+/** Die Punkte einer Entscheidung, immer in der Folge des Romans. */
+export function wahlPunkte(w, { punkte, zeilen }) {
+  const folge = (p) => zeilen.get(p.ort)?.nr ?? -1;
+  return punkte.filter((p) => p.wahl?.some((r) => r.startsWith(`${w.id}/`))).sort((x, y) => folge(x) - folge(y) || (x.rang ?? 0) - (y.rang ?? 0));
+}
+
+/** Das Kapitel, in dem eine Entscheidung steht: ihr eigenes, sonst das ihres ersten Punkts. */
+export const wahlOrt = (w, m) => (m.zeilen.has(w.ort) ? w.ort : wahlPunkte(w, m)[0]?.ort || "");
+
 /**
  * Baut aus den Sätzen und der Kapitelfolge des Romans das Modell der Karte.
  * kapitelfolge: [{ id, title, kind }] in der Reihenfolge der Anordnung.
@@ -255,20 +276,30 @@ export function modell(saetze, kapitelfolge, { chronologisch = false, ab = 0 } =
   const zuKapitel = new Map(alle(liste, "kapitel").map((k) => [k.id, k]));
   const punkte = alle(liste, "punkt").filter((p) => giltNoch(p, wahlen)).sort(nachRang);
 
-  const orte = new Set(punkte.flatMap((p) => [p.ort, ...(p.orte || []).map((o) => o.id)]).filter(Boolean));
+  const offeneWahlen = [...wahlen.values()].filter(wahlOffen);
+  // Kommentare: das Wichtigste zuerst
+  const kommentare = alle(liste, "kommentar").map((k, i) => [k, i]).sort((x, y) => (x[0].gewicht || 2) - (y[0].gewicht || 2) || x[1] - y[1]).map(([k]) => k);
+  const offeneKommentare = kommentare.filter((k) => !k.erledigt);
+
+  const orte = new Set([...punkte, ...offeneWahlen, ...offeneKommentare].flatMap((s) => moegliche(s).map((o) => o.id)));
   const kapitel = [];
   for (const k of kapitelfolge) {
     const id = String(k.id);
     const szene = k.kind === "szene" && !/löschen/i.test(k.title);
     if (!szene && !orte.has(id)) continue;
-    kapitel.push({ id, titel: k.title, nr: kapitel.length, ...kapitelName(k.title), satz: zuKapitel.get(id) || null, punkte: [], geister: [] });
+    kapitel.push({ id, titel: k.title, nr: kapitel.length, ...kapitelName(k.title), satz: zuKapitel.get(id) || null, punkte: [], geister: [], wahlen: [], kommentare: [] });
   }
   const zeilen = new Map(kapitel.map((k) => [k.id, k]));
-  const ohneOrt = { id: "", titel: "", jahr: null, zeit: "", name: "Ohne Ort", satz: null, punkte: [], geister: [] };
+  const ohneOrt = { id: "", titel: "", jahr: null, zeit: "", name: "Ohne Ort", satz: null, punkte: [], geister: [], wahlen: [], kommentare: [] };
   for (const p of punkte) {
     (zeilen.get(p.ort) || ohneOrt).punkte.push(p);
     for (const o of p.orte || []) zeilen.get(o.id)?.geister.push({ punkt: p, ort: o });
   }
+  for (const w of offeneWahlen) { // ort null: hier steht sie; sonst: auch hier möglich
+    zeilen.get(wahlOrt(w, { punkte, zeilen }))?.wahlen.push({ wahl: w, ort: null });
+    for (const o of w.orte || []) zeilen.get(o.id)?.wahlen.push({ wahl: w, ort: o });
+  }
+  for (const k of offeneKommentare) for (const o of k.orte || []) zeilen.get(o.id)?.kommentare.push({ kommentar: k, ort: o });
 
   // Teile: jeder reicht bis zum Beginn des nächsten
   const anfang = new Map(alle(liste, "teil").map((t) => [String(t.von), t]));
@@ -280,12 +311,9 @@ export function modell(saetze, kapitelfolge, { chronologisch = false, ab = 0 } =
   }
   if (chronologisch) teile.splice(0, teile.length, ...nachZeit(kapitel, teile, ab));
   if (ohneOrt.punkte.length) teile.push({ id: "ohne", name: "Ohne Ort", kapitel: [ohneOrt] });
-  // Kommentare: das Wichtigste zuerst; `zu` nennt die Schlüssel, an denen sie hängen
-  const kommentare = alle(liste, "kommentar").map((k, i) => [k, i]).sort((x, y) => (x[0].gewicht || 2) - (y[0].gewicht || 2) || x[1] - y[1]).map(([k]) => k);
-  const kommentarZu = new Map(); // Schlüssel -> die offenen Kommentare dazu
-  for (const k of kommentare) {
-    if (k.erledigt) continue;
-    for (const key of k.zu || []) kommentarZu.set(key, [...(kommentarZu.get(key) || []), k]);
+  const kommentarZu = new Map(); // Schlüssel -> die offenen Kommentare dazu; auch das Kapitel, in das ihr Vorschlag gehört
+  for (const k of offeneKommentare) {
+    for (const key of new Set([...(k.zu || []), ...(k.ort ? [`kapitel:${k.ort}`] : [])])) kommentarZu.set(key, [...(kommentarZu.get(key) || []), k]);
   }
   return { figuren, gruppen, straenge, wahlen, kapitel, zeilen, teile, punkte, ohneOrt, kommentare, kommentarZu };
 }
@@ -413,7 +441,7 @@ export function sucheKommentare(m, frage) {
   const woerter = falten(frage).split(/\s+/).filter(Boolean);
   if (!woerter.length) return [];
   return m.kommentare.filter((k) => {
-    const heu = falten([k.titel, k.text, k.abstrakt, ...(k.konkret || []), k.antwort].join(" "));
+    const heu = falten([k.titel, k.text, k.abstrakt, ...(k.konkret || []), k.antwort, ...moegliche(k).map((o) => o.warum)].join(" "));
     return woerter.every((w) => heu.includes(w));
   });
 }
@@ -541,6 +569,7 @@ export function karteMarkdown(text, kapitelfolge) {
   const saetze = [...lesen(text).saetze.values()].map((e) => e.satz);
   const m = modell(saetze, kapitelfolge);
   const n = namen(saetze, kapitelfolge);
+  const wo = (s) => moegliche(s).map((o, i) => `- ${i || !s.orte?.length ? (i ? "Auch möglich" : "Ort") : "Empfohlener Ort"}: ${n.ort(o.id)}${o.warum ? ` – ${zeileText(o.warum)}` : ""}`);
   const aus = ["# Karte", "", "## Figuren", ""];
   for (const g of m.gruppen) {
     aus.push(`### ${g.name}`, "");
@@ -548,12 +577,13 @@ export function karteMarkdown(text, kapitelfolge) {
     aus.push("");
   }
   for (const w of m.wahlen.values()) {
-    aus.push(`### ${w.name}`, "");
+    aus.push(`### ${w.name}`, "", ...(w.text ? [zeileText(w.text), ""] : []));
     for (const weg of w.wege || []) {
       const marke = w.gewaehlt === weg.id ? " (gewählt)" : weg.weg ? " (verworfen)" : !w.gewaehlt && w.rat === weg.id ? " (empfohlen)" : "";
       aus.push(`- **${weg.name}**${marke}: ${zeileText(weg.warum)}`);
     }
     if (w.warum) aus.push("", zeileText(w.warum));
+    if (w.ort) aus.push("", ...wo(w));
     aus.push("");
   }
   for (const teil of m.teile) {
@@ -576,7 +606,7 @@ export function karteMarkdown(text, kapitelfolge) {
   if (offen.length) aus.push("## Kommentare", "");
   for (const k of offen) {
     aus.push(`### ${zeileText(k.titel) || "Kommentar"}`, "", `*${(k.zu || []).map(n.zu).join(", ")}*`, "");
-    for (const t of [k.text, k.abstrakt, ...(k.konkret || []).map((x) => `- ${zeileText(x)}`), k.antwort && `Antwort: ${zeileText(k.antwort)}`]) if (t) aus.push(t, "");
+    for (const t of [k.text, k.abstrakt, ...(k.konkret || []).map((x) => `- ${zeileText(x)}`), wo(k).join("\n"), k.antwort && `Antwort: ${zeileText(k.antwort)}`]) if (t) aus.push(t, "");
   }
   return aus.join("\n");
 }

@@ -8,7 +8,7 @@
 import * as K from "./karte-daten.js";
 import { KarteAblage } from "./karte-ablage.js";
 import { Kopien } from "./kopien.js";
-import { teileEnde, Bild, BREITE, DETAIL, KAPITEL, LINIE, berechne, istAus, messer, punktZeigen } from "./karte-bild.js";
+import { teileEnde, Bild, BREITE, DETAIL, KAPITEL, LINIE, berechne, istAus, messer, punktZeigen, zeichenVon } from "./karte-bild.js";
 import { esc, icon, knoten, tafeln } from "./karte-tafel.js";
 import { rand, ziehen } from "./griff.js";
 
@@ -142,10 +142,11 @@ export function karteEinrichten(wurzel, leiste, h) {
   }
 
   const HTML = {
-    name: (item) => (item.art === "wahl" ? `Entscheidung: ${item.titel}` : [item.titel, (item.p.figuren || []).map(kurz).join(", "), item.zeile.k.name, item.art === "geist" ? "möglich" : ""].filter(Boolean).join(" · ")),
+    name: (item) => [item.wahl ? `Entscheidung: ${item.titel}` : item.titel, (item.p?.figuren || []).map(kurz).join(", "), item.zeile.k.name, item.ort ? "möglich" : ""].filter(Boolean).join(" · "),
     farbe: (item) => m.figuren.get(item.art === "wahl" ? item.wahl.figur : item.p.figuren?.[0])?.farbe || "#777777",
     punkt(item) {
-      if (item.art === "wahl") return `<i class="k-gabel" aria-hidden="true">${icon("gabel")}</i><span class="k-inhalt"><span class="k-titel">${esc(item.titel)}</span></span>${blase(`wahl:${item.wahl.id}`)}`;
+      const schnell = () => `<span class="k-schnell">${[["festlegen", "haken", "Hier festlegen"], ["kappen", "schere", "Diesen Ort streichen"]].map(([act, zeichen, titel]) => `<button type="button" data-act="${act}" data-von="${esc(zeichenVon(item))}" data-ort="${esc(item.ort.id)}" title="${titel}" aria-label="${titel}">${icon(zeichen)}</button>`).join("")}</span>`;
+      if (item.wahl) return `<i class="k-gabel" aria-hidden="true">${icon("gabel")}</i><span class="k-inhalt"><span class="k-titel">${esc(item.titel)}</span></span>${item.ort ? schnell() : blase(`wahl:${item.wahl.id}`)}`;
       const { p } = item;
       const geist = item.art === "geist";
       const mit = geist ? [] : (p.figuren || []).slice(1, 5);
@@ -154,15 +155,14 @@ export function karteEinrichten(wurzel, leiste, h) {
         + `<span class="k-inhalt">${item.marke ? `<span class="k-marke">${esc(item.marke)}</span>` : ""}<span class="k-titel">${mit.length ? esc(vorn) : esc(item.titel)}`
         + `${mit.length ? `<span class="k-ende">${esc(wort)}<span class="k-mit">${mit.map((id) => `<i class="kf" style="--h:${esc(m.figuren.get(id)?.farbe || "#777")};--d:${esc(K.dunkleFarbe(m.figuren.get(id)?.farbe))}"></i>`).join("")}</span></span>` : ""}</span>`
         + `${item.text && !geist ? `<span class="k-text">${esc(item.text)}</span>` : ""}</span>${geist ? "" : blase(`punkt:${p.id}`)}`
-        + (geist ? `<span class="k-schnell"><button type="button" data-act="festlegen" data-punkt="${esc(p.id)}" data-ort="${esc(item.ort.id)}" title="Hier festlegen" aria-label="Hier festlegen">${icon("haken")}</button>`
-          + `<button type="button" data-act="kappen" data-punkt="${esc(p.id)}" data-ort="${esc(item.ort.id)}" title="Diesen Ort streichen" aria-label="Diesen Ort streichen">${icon("schere")}</button></span>` : "");
+        + (geist ? schnell() : "");
     },
     kapitel(z) {
       const { k } = z;
-      const offen = k.geister.length;
+      const offen = [...k.wahlen.filter((x) => x.ort).map((x) => x.wahl.name), ...k.geister.map((x) => x.punkt.titel)];
       return `<button type="button" class="k-kapname" data-act="kapitel" title="${esc(k.satz?.kern || k.name)}" style="--zn:${z.nameZeilen}"><span class="k-kapt">${esc(k.name)}</span> <small>${esc(k.zeit)}</small></button>${blase(`kapitel:${k.id}`)}`
         + `${z.kern > 0 && k.satz?.kern ? `<p class="k-kern" style="--zk:${z.kern}">${esc(k.satz.kern)}</p>` : ""}`
-        + `${offen && a.orte ? `<span class="k-offen" title="${offen === 1 ? "Ein Punkt könnte auch hier stehen" : `${offen} Punkte könnten auch hier stehen`}">${offen}</span>` : ""}`
+        + `${offen.length && a.orte ? `<span class="k-offen" title="${esc(`Auch hier möglich: ${offen.join(" · ")}`)}">${offen.length}</span>` : ""}`
         + `<span class="k-griff y" data-griff="zeile" role="separator" aria-orientation="horizontal" aria-label="Höhe von ${esc(k.name)}"></span>`;
     },
     teil: (z) => `<button type="button" class="k-teilname" data-act="teil" aria-expanded="${z.faktor > 0}">${icon("winkel")}<span>${esc(z.name)}</span></button>`
@@ -193,7 +193,7 @@ export function karteEinrichten(wurzel, leiste, h) {
     if (!bild) {
       feld.classList.remove("laedt");
       bild = new Bild(feld, HTML);
-      bild.fertig = () => bezugZeigen(auswahl);
+      bild.fertig = () => bezugZeigen();
       bild.zusatz = zusatz;
       $(".k-ecke").innerHTML = '<div class="k-folge" role="group" aria-label="Reihenfolge der Kapitel">'
         + `<button type="button" data-act="folge" data-folge="roman" title="Wie im Roman">${icon("buch")}<span>Roman</span></button>`
@@ -203,7 +203,7 @@ export function karteEinrichten(wurzel, leiste, h) {
     for (const knopf of $$(".k-folge [data-folge]")) knopf.setAttribute("aria-pressed", String(knopf.dataset.folge === a.folge));
     const handy = h.istHandy();
     wurzel.classList.toggle("k-handy", handy);
-    const lage = berechne(m, a, { breite: planBreite(), handy, messen, ab: chronikEnde(), gewaehlt: auswahl, zweige });
+    const lage = berechne(m, a, { breite: planBreite(), handy, messen, ab: chronikEnde(), gewaehlt: gewaehlt(), zweige });
     fokusRechnen();
     if (dauer) tippZu();
     if (handy) chipsZeichnen();
@@ -251,7 +251,7 @@ export function karteEinrichten(wurzel, leiste, h) {
 
   /** Offene Orte und Varianten, die noch zu entscheiden sind. */
   function offeneFragen() {
-    const wahlen = [...m.wahlen.values()].filter((w) => !w.gewaehlt && (w.wege || []).filter((x) => !x.weg).length > 1);
+    const wahlen = [...m.wahlen.values()].filter(K.wahlOffen);
     const orte = m.punkte.filter((p) => p.orte?.length);
     const folge = new Map(m.kapitel.map((k, i) => [k.id, i]));
     orte.sort((p, q) => (folge.get(p.ort) ?? 999) - (folge.get(q.ort) ?? 999));
@@ -287,6 +287,8 @@ export function karteEinrichten(wurzel, leiste, h) {
 
   // ---------------------------------------------------------------- Hervorheben
 
+  /** Der gewählte Punkt oder die offene Entscheidung, als Schlüssel. */
+  const gewaehlt = () => (auswahl ? `punkt:${auswahl}` : blatt?.art === "wahl" ? `wahl:${blatt.id}` : null);
   let fokus = null; // { punkte: Set | null, bahnen: Set }
   function fokusRechnen() {
     let punkte = null;
@@ -337,8 +339,15 @@ export function karteEinrichten(wurzel, leiste, h) {
       bild.els.get(`l:${b.key}`)?.classList.toggle("im-fokus", mit.has(b.key));
       bild.els.get(`b:${b.key}`)?.classList.toggle("im-fokus", mit.has(b.key));
     }
-    for (const z of bild.lage.zeilen) if (z.art === "kapitel") bild.els.get(`z:${z.key}`).classList.toggle("gewaehlt", blatt?.art === "kapitel" && blatt.id === z.k.id);
-    if (bild.ruhig) bezugZeigen(auswahl);
+    // Kapitel: das geöffnete, oder wohin der Vorschlag eines Kommentars gehört (und wohin noch)
+    const orte = blatt?.art === "kapitel" ? [blatt.id] : blatt?.art === "kommentar" ? K.moegliche(satz(`kommentar:${blatt.id}`) || {}).map((o) => o.id) : [];
+    for (const z of bild.lage.zeilen) {
+      if (z.art !== "kapitel") continue;
+      const el = bild.els.get(`z:${z.key}`);
+      el.classList.toggle("gewaehlt", orte[0] === z.k.id);
+      el.classList.toggle("in-frage", orte.indexOf(z.k.id) > 0);
+    }
+    if (bild.ruhig) bezugZeigen();
     if (!feld.contains(document.activeElement)) mitTab(auswahl && bild.els.get(`i:punkt:${auswahl}`));
   }
 
@@ -355,10 +364,10 @@ export function karteEinrichten(wurzel, leiste, h) {
     if (event.target.matches(".k-punkt")) mitTab(event.target);
   });
 
-  /** Zu einem Punkt: feine Striche zu den Linien der Beteiligten und am Rand der Bahn zu den anderen möglichen Kapiteln. */
-  function bezugZeigen(id) {
+  /** Zu einem Punkt oder einer Entscheidung: feine Striche zu den Linien der Beteiligten und am Rand der Bahn zu den anderen möglichen Kapiteln. */
+  function bezugZeigen(key = gewaehlt()) {
     if (!bild?.lage || !bild.ruhig) return;
-    const item = id && bild.lage.punkte.get(id);
+    const item = key && bild.lage.items.find((i) => !i.ort && zeichenVon(i) === key);
     const g = bild.bezug;
     bild.karte.classList.remove("mit-bezug");
     if (!item || !item.o) {
@@ -369,20 +378,20 @@ export function karteEinrichten(wurzel, leiste, h) {
     const x = b.x + b.x0 + (b.offen ? (item.seite || 0) * 10 : 0);
     const teile = [];
     if (!bild.lage.handy && a.sicht === "figuren") {
-      for (const f of (item.p.figuren || []).slice(1)) {
+      for (const f of (item.p?.figuren || []).slice(1)) {
         const andere = bild.lage.nach.get(`figur:${f}`);
         if (!andere || andere === b) continue;
         const ax = andere.x + andere.x0;
         teile.push(`<g class="kf" style="--h:${esc(andere.farbe)};--d:${esc(K.dunkleFarbe(andere.farbe))}"><path d="M${x} ${item.c}H${ax}"/><circle cx="${ax}" cy="${item.c}" r="4"/></g>`);
       }
     }
-    const geister = bild.lage.items.filter((i) => i.art === "geist" && i.p.id === id && i.o);
+    const geister = bild.lage.items.filter((i) => i.ort && i.o && zeichenVon(i) === key);
     const xr = b.x + (b.offen ? 5 : 3);
     for (const g2 of geister) {
       const r = g2.c > item.c ? 1 : -1;
       teile.push(`<path class="k-weg" d="M${x - 5} ${item.c}Q${xr} ${item.c} ${xr} ${item.c + 8 * r}V${g2.c - 8 * r}Q${xr} ${g2.c} ${x - 4} ${g2.c}"/>`);
     }
-    const f = m.figuren.get(item.p.figuren?.[0]);
+    const f = m.figuren.get(item.wahl ? item.wahl.figur : item.p.figuren?.[0]);
     g.setAttribute("class", "k-bezug kf");
     g.setAttribute("style", `--h:${f?.farbe || "#777777"};--d:${K.dunkleFarbe(f?.farbe)}`);
     g.innerHTML = teile.join("");
@@ -411,19 +420,20 @@ export function karteEinrichten(wurzel, leiste, h) {
 
   function tippPunkt(el) {
     if (!el.isConnected || zug) return;
-    if (el.dataset.wahlid) {
-      const w = m.wahlen.get(el.dataset.wahlid);
-      if (w) tippSetzen(`<b>${esc(w.name)}</b><p>${(w.wege || []).filter((x) => !x.weg).map((x) => esc(x.name)).join(" · ")}</p>`, el.getBoundingClientRect());
-      return;
-    }
-    const p = satz(`punkt:${el.dataset.punkt}`);
-    if (!p) return;
-    const ort = el.dataset.geist ? (p.orte || []).find((o) => o.id === el.dataset.geist) : null;
-    const orte = [p.ort, ...(p.orte || []).map((o) => o.id)].filter((id) => id !== (el.dataset.geist || p.ort));
-    tippSetzen(`${figurZeile(p.figuren || [])}<b>${esc(p.titel) || "…"}</b>${p.text ? `<p>${esc(p.text)}</p>` : ""}`
-      + (ort?.warum ? `<p class="k-grund">${icon("ort")}${esc(ort.warum)}</p>` : "")
-      + `<div class="k-tippfuss">${[m.straenge.get(p.strang)?.name, K.STAND_NAMEN[p.stand || "plan"]].filter(Boolean).map(esc).join(" · ")}`
-      + `${orte.length ? `<br>${ort ? "Sonst" : "Auch"}: ${orte.map((id) => esc(ortName(id))).join(", ")}` : ""}</div>`, el.getBoundingClientRect());
+    const w = el.dataset.wahlid && m.wahlen.get(el.dataset.wahlid);
+    const s = w ? { ...w, ort: K.wahlOrt(w, m) } : satz(`punkt:${el.dataset.punkt}`);
+    if (!s) return;
+    const geist = el.dataset.geist;
+    const r = el.getBoundingClientRect();
+    const tasten = $(".k-schnell", el)?.getBoundingClientRect(); // Haken und Schere bleiben frei
+    const hierWarum = geist || w ? K.moegliche(s).find((o) => o.id === (geist || s.ort))?.warum : "";
+    const andere = K.moegliche(s).map((o) => o.id).filter((id) => id !== (geist || s.ort));
+    const fuss = [w ? "" : [m.straenge.get(s.strang)?.name, K.STAND_NAMEN[s.stand || "plan"]].filter(Boolean).map(esc).join(" · "),
+      andere.length ? `${geist ? "Sonst" : "Auch"}: ${andere.map((id) => esc(ortName(id))).join(", ")}` : ""].filter(Boolean).join("<br>");
+    tippSetzen((w ? `<b>${esc(w.name)}</b><p>${(w.wege || []).filter((x) => !x.weg).map((x) => (w.rat === x.id ? `<span class="k-amstueck">${esc(x.name)}<span class="k-rat">${icon("stern")}</span></span>` : esc(x.name))).join(" · ")}</p>`
+      : `${figurZeile(s.figuren || [])}<b>${esc(s.titel) || "…"}</b>${s.text ? `<p>${esc(s.text)}</p>` : ""}`)
+      + (hierWarum ? `<p class="k-grund">${icon("ort")}<span>${esc(hierWarum)}</span></p>` : "")
+      + (fuss ? `<div class="k-tippfuss">${fuss}</div>` : ""), { left: r.left, right: Math.max(r.right, tasten?.right || 0), top: r.top });
   }
 
   /** Name einer Linie oder Abzweigung, neben dem Mauszeiger. */
@@ -478,12 +488,15 @@ export function karteEinrichten(wurzel, leiste, h) {
     leerePunkteWeg(art === "punkt" || art === "kommentar" ? id : null);
     if (blatt && weiter && (blatt.art !== art || blatt.id !== id)) stapel.push(blatt);
     else if (!weiter) stapel = [];
-    const vorher = auswahl;
+    const vorher = gewaehlt();
     blatt = { art, id };
     auswahl = art === "punkt" ? id : null;
     tafelZeichnen({ neu: true });
-    nachTafel(vorher !== auswahl && [vorher, auswahl].some((p) => p && satz(`punkt:${p}`)?.orte?.length));
+    nachTafel(orteWechseln(vorher));
   }
+
+  /** Ändert sich mit der Auswahl, welche möglichen Orte in schmalen Bahnen zu sehen sind? */
+  const orteWechseln = (vorher) => vorher !== gewaehlt() && [vorher, gewaehlt()].some((key) => satz(key)?.orte?.length);
 
   function tafelZu() {
     if (!blatt) return;
@@ -493,7 +506,7 @@ export function karteEinrichten(wurzel, leiste, h) {
       gesucht = null;
       h.sucheZu();
     }
-    const hatteOrte = auswahl && satz(`punkt:${auswahl}`)?.orte?.length;
+    const vorher = gewaehlt();
     blatt = null;
     auswahl = null;
     stapel = [];
@@ -502,7 +515,7 @@ export function karteEinrichten(wurzel, leiste, h) {
     wurzel.classList.remove("k-mit-tafel");
     leerePunkteWeg(null);
     if (!aktiv || !m) return;
-    nachTafel(hatteOrte);
+    nachTafel(orteWechseln(vorher));
   }
 
   /** Ein neuer Punkt, in den nichts geschrieben wurde, bleibt nicht liegen. */
@@ -554,10 +567,11 @@ export function karteEinrichten(wurzel, leiste, h) {
       tafelZu();
       return;
     }
+    const vorher = gewaehlt();
     blatt = b;
     auswahl = b.art === "punkt" ? b.id : null;
     tafelZeichnen({ neu: true });
-    nachTafel();
+    nachTafel(orteWechseln(vorher));
   }
 
   // ---------------------------------------------------------------- Handeln
@@ -584,18 +598,29 @@ export function karteEinrichten(wurzel, leiste, h) {
     return feldSetzen(`punkt:${p.id}`, neu, { anker });
   }
 
+  /** Warum etwas in dieses Kapitel gehört, falls es unter den möglichen steht. */
+  const grundFuer = (s, ort) => K.moegliche(s).find((o) => o.id === ort)?.warum || "";
+
+  /** Entscheidung oder Kommentar in ein anderes Kapitel. Solange noch andere offen sind, bleibt das bisherige möglich. */
+  function umlegen(s, ort) {
+    const orte = s.orte?.length ? K.moegliche(s).filter((o) => o.id !== ort) : [];
+    feldSetzen(K.schluessel(s), { ort, ortwarum: grundFuer(s, ort), orte });
+  }
+
   /** Dieses Kapitel gilt, die anderen möglichen fallen weg. */
   function festlegen(p, ort, { index = null, felder = {} } = {}) {
     const anfang = p.orte?.length;
-    if (ort === p.ort && index === null) feldSetzen(`punkt:${p.id}`, { orte: [], ...felder });
+    if (p.t !== "punkt") feldSetzen(K.schluessel(p), { ort, ortwarum: grundFuer(p, ort), orte: [] });
+    else if (ort === p.ort && index === null) feldSetzen(`punkt:${p.id}`, { orte: [], ...felder });
     else verlegen(p, ort, { index, felder: { warum: p.orte?.find((o) => o.id === ort)?.warum || (ort === p.ort ? p.warum : ""), orte: [], ...felder } });
-    if (anfang) h.toast(`„${p.titel}“ steht fest`, ortName(ort), 6000, zurueckKnopf);
+    if (anfang) h.toast(`„${p.titel || p.name}“ steht fest`, ortName(ort), 6000, zurueckKnopf);
   }
 
   function kappen(p, ort) {
     const [erster, ...rest] = p.orte || [];
-    if (ort === p.ort && erster) verlegen(p, erster.id, { felder: { warum: erster.warum || "", orte: rest } });
-    else feldSetzen(`punkt:${p.id}`, { orte: (p.orte || []).filter((o) => o.id !== ort) });
+    if (p.t !== "punkt" && ort === p.ort && erster) feldSetzen(K.schluessel(p), { ort: erster.id, ortwarum: erster.warum || "", orte: rest });
+    else if (ort === p.ort && erster) verlegen(p, erster.id, { felder: { warum: erster.warum || "", orte: rest } });
+    else feldSetzen(K.schluessel(p), { orte: (p.orte || []).filter((o) => o.id !== ort) });
   }
 
   function ruecken(p, schritt) {
@@ -625,7 +650,7 @@ export function karteEinrichten(wurzel, leiste, h) {
     const w = m.wahlen.get(id);
     const folge = new Map(m.kapitel.map((k, i) => [k.id, i]));
     const punkte = m.punkte.filter((p) => p.wahl?.includes(`${id}/${weg}`)).sort((p, q) => (folge.get(p.ort) ?? 999) - (folge.get(q.ort) ?? 999) || (p.rang ?? 0) - (q.rang ?? 0));
-    const liste = [[`wahl:${id}`, K.setzeAlle(w, { gewaehlt: weg, ort })]];
+    const liste = [[`wahl:${id}`, K.setzeAlle(w, { gewaehlt: weg, ort, ortwarum: grundFuer(w, ort), orte: [] })]];
     const da = [...punkteIn(ort)].filter((p) => !punkte.includes(p));
     punkte.forEach((p, i) => {
       if (i && (folge.get(p.ort) ?? 999) > folge.get(ort)) return;
@@ -714,6 +739,25 @@ export function karteEinrichten(wurzel, leiste, h) {
     if (neu) zeichnen({ dauer: 0, modell: false });
     const item = bild.lage.punkte.get(id);
     if (!item) return;
+    insBild(item, nurWennNoetig);
+    if (leise) return;
+    const el = bild.els.get(`i:punkt:${id}`);
+    el.classList.add("leuchtet");
+    setTimeout(() => el.classList.remove("leuchtet"), 1300);
+  }
+
+  /** Das Zeichen einer Entscheidung ins Bild holen: in ihrem Kapitel oder dort, wo es angeklickt wurde. */
+  function zeigeWahl(id, kap = "") {
+    const ort = kap || m.kapitel.find((k) => k.wahlen.some((x) => x.wahl.id === id && !x.ort))?.id;
+    if (!ort) return;
+    if (teilOeffnen(ort)) zeichnen({ dauer: 0, modell: false });
+    const item = bild.lage.items.find((i) => i.key === `wahl:${id}${kap ? `@${kap}` : ""}`);
+    if (item) insBild(item, true);
+    else zeigeKapitel(ort, { sanft: true });
+  }
+
+  /** So weit rollen, dass ein Zeichen neben der Tafel zu sehen ist. */
+  function insBild(item, nurWennNoetig) {
     const unten = h.istHandy() && !tafel.hidden ? window.innerHeight - tafel.offsetHeight - feld.getBoundingClientRect().top : feld.clientHeight;
     const hoehe = unten - kopfHoehe();
     const ziel = {};
@@ -724,10 +768,6 @@ export function karteEinrichten(wurzel, leiste, h) {
       if (links < 0 || links + item.w > breite) ziel.left = item.x - bild.lage.kap - Math.max(20, (breite - item.w) / 3);
     }
     if (Object.keys(ziel).length) rollen(ziel);
-    if (leise) return;
-    const el = bild.els.get(`i:punkt:${id}`);
-    el.classList.add("leuchtet");
-    setTimeout(() => el.classList.remove("leuchtet"), 1300);
   }
 
   function loeschen() {
@@ -755,15 +795,20 @@ export function karteEinrichten(wurzel, leiste, h) {
     h.toast(`„${nameVon(s)}“ gelöscht`, "", 6000, zurueckKnopf);
   }
 
-  /** Einen Kommentar öffnen; der erste Punkt, um den es geht, kommt ins Bild. */
+  function wahlAuf(id, { weiter = false, kap = "" } = {}) {
+    tafelAuf("wahl", id, { weiter });
+    zeigeWahl(id, kap);
+  }
+
+  /** Einen Kommentar öffnen; die Stelle, an die sein Vorschlag gehört, kommt ins Bild, sonst der erste Punkt, um den es geht. */
   function kommentarAuf(id, { weiter = false } = {}) {
     tafelAuf("kommentar", id, { weiter });
-    const zu = satz(`kommentar:${id}`)?.zu || [];
+    const { zu = [], ort = "" } = satz(`kommentar:${id}`) || {};
     const da = kommentarPunkte({ zu: zu.filter((key) => key.startsWith("punkt:")) });
-    const punkt = m.kapitel.flatMap((k) => k.punkte).find((p) => da.has(p.id));
-    const kap = zu.find((key) => key.startsWith("kapitel:"));
+    const punkt = m.kapitel.flatMap((k) => k.punkte).find((p) => da.has(p.id) && (!ort || p.ort === ort));
+    const kap = ort || zu.find((key) => key.startsWith("kapitel:"))?.slice(8);
     if (punkt) zeigePunkt(punkt.id, { nurWennNoetig: true, leise: true });
-    else if (kap) zeigeKapitel(kap.slice(8), { sanft: true });
+    else if (kap) zeigeKapitel(kap, { sanft: true });
   }
 
   const heute = () => {
@@ -785,6 +830,7 @@ export function karteEinrichten(wurzel, leiste, h) {
 
   const umschalten = (art) => () => (blatt?.art === art ? tafelZu() : tafelAuf(art));
   const punktVon = (el) => satz(`punkt:${el.dataset.punkt || blatt.id}`);
+  const ortVon = (el) => satz(el.dataset.von || `punkt:${el.dataset.punkt}`); // wessen Ort: Punkt, Entscheidung oder Kommentar
 
   const HANDLUNG = {
     zu: tafelZu,
@@ -842,7 +888,7 @@ export function karteEinrichten(wurzel, leiste, h) {
     hier: () => neuerPunkt(JSON.parse(hier.dataset.stelle)),
     figur: (el) => tafelAuf("figur", el.dataset.figur, { weiter: tafel.contains(el) }),
     strang: (el) => tafelAuf("strang", el.dataset.strang, { weiter: tafel.contains(el) }),
-    wahl: (el) => tafelAuf("wahl", el.dataset.wahlid, { weiter: tafel.contains(el) }),
+    wahl: (el) => wahlAuf(el.closest("[data-wahlid]").dataset.wahlid, { weiter: tafel.contains(el) }),
     kapitel: (el) => tafelAuf("kapitel", el.closest("[data-kap]").dataset.kap),
     punkt(el) {
       tafelAuf("punkt", el.dataset.punkt, { weiter: true });
@@ -916,8 +962,8 @@ export function karteEinrichten(wurzel, leiste, h) {
     loeschen,
     frueher: (el) => ruecken(punktVon(el), -1),
     spaeter: (el) => ruecken(punktVon(el), 1),
-    festlegen: (el) => festlegen(punktVon(el), el.dataset.ort),
-    kappen: (el) => kappen(punktVon(el), el.dataset.ort),
+    festlegen: (el) => festlegen(ortVon(el), el.dataset.ort),
+    kappen: (el) => kappen(ortVon(el), el.dataset.ort),
     fuehrt: (el) => feldSetzen(`punkt:${blatt.id}`, { figuren: [el.dataset.figur, ...punktVon({ dataset: {} }).figuren.filter((f) => f !== el.dataset.figur)] }),
     figurweg: (el) => feldSetzen(`punkt:${blatt.id}`, { figuren: punktVon({ dataset: {} }).figuren.filter((f) => f !== el.dataset.figur) }),
     stand: (el) => feldSetzen(`punkt:${blatt.id}`, { stand: el.dataset.stand }),
@@ -948,7 +994,7 @@ export function karteEinrichten(wurzel, leiste, h) {
       tippZu();
       if (punkt.dataset.wahlid) {
         if (blatt?.art === "wahl" && blatt.id === punkt.dataset.wahlid) tafelZu();
-        else tafelAuf("wahl", punkt.dataset.wahlid);
+        else wahlAuf(punkt.dataset.wahlid, { kap: punkt.dataset.geist || "" });
       } else if (auswahl === punkt.dataset.punkt && !punkt.dataset.geist) tafelZu();
       else {
         tafelAuf("punkt", punkt.dataset.punkt);
@@ -1013,7 +1059,8 @@ export function karteEinrichten(wurzel, leiste, h) {
     if (name === "ort" && s.t === "punkt") {
       verlegen(s, wert);
       zeigePunkt(s.id, { nurWennNoetig: true });
-    } else aendern([[key, K.setze(s, name, wert)]], extra);
+    } else if (name === "ort") umlegen(s, wert);
+    else aendern([[key, K.setze(s, name, wert)]], extra);
   }
 
   tafel.addEventListener("input", (event) => {
@@ -1029,7 +1076,8 @@ export function karteEinrichten(wurzel, leiste, h) {
     else if (el.dataset.wahl === "figurdazu" && el.value) {
       feldSetzen(`punkt:${blatt.id}`, { figuren: [...(satz(`punkt:${blatt.id}`).figuren || []), el.value] });
     } else if (el.dataset.wahl === "ortdazu" && el.value) {
-      feldSetzen(`punkt:${blatt.id}`, { orte: [...(satz(`punkt:${blatt.id}`).orte || []), { id: el.value }] });
+      const s = satz(`${blatt.art}:${blatt.id}`);
+      feldSetzen(K.schluessel(s), { ...(blatt.art === "wahl" ? { ort: K.wahlOrt(s, m) } : {}), orte: [...(s.orte || []), { id: el.value }] });
     } else if (el.tagName === "SELECT" && el.dataset.satz) eingabe(el, { tippt: false });
     else if (el.dataset.satz) schrittBeenden();
   });
@@ -1201,9 +1249,9 @@ export function karteEinrichten(wurzel, leiste, h) {
     clearTimeout(tippTimer);
     if (!el) {
       tippZu();
-      bezugZeigen(auswahl);
+      bezugZeigen();
     } else if (el.matches(".k-punkt")) {
-      if (el.dataset.punkt) bezugZeigen(el.dataset.punkt);
+      bezugZeigen(el.dataset.wahlid ? `wahl:${el.dataset.wahlid}` : `punkt:${el.dataset.punkt}`);
       const eng = el.classList.contains("klein");
       tipp.hidden = true;
       tippTimer = setTimeout(() => tippPunkt(el), eng ? 60 : 550);
@@ -1217,7 +1265,7 @@ export function karteEinrichten(wurzel, leiste, h) {
     zeigt?.closest?.(".k-strecke")?.classList.remove("heiss");
     zeigt = null;
     tippZu();
-    bezugZeigen(auswahl);
+    bezugZeigen();
     hier.hidden = true;
   });
   feld.addEventListener("scroll", () => {
@@ -1332,9 +1380,8 @@ export function karteEinrichten(wurzel, leiste, h) {
     bild.plan.append(zug.linie);
     zug.el.classList.add("zieht");
     wurzel.classList.add("k-zieht");
-    // Wo der Punkt noch in Frage kommt, leuchtet das Kapitel
-    for (const ort of p?.orte || []) bild.els.get(`h:kapitel:${ort.id}`)?.classList.add("moeglich");
-    if (p?.orte?.length) bild.els.get(`h:kapitel:${p.ort}`)?.classList.add("moeglich");
+    // Wo er noch in Frage kommt, leuchtet das Kapitel
+    if ((p || w).orte?.length) for (const ort of K.moegliche(p || w)) bild.els.get(`h:kapitel:${ort.id}`)?.classList.add("moeglich");
     if (h.istHandy() && tafel.contains(zug.el)) tafel.classList.add("weicht"); // die Karte darunter wird frei
     zug.takt = setInterval(zugRollen, 16);
     zugZeigen();
@@ -1410,7 +1457,7 @@ export function karteEinrichten(wurzel, leiste, h) {
       return;
     }
     if (z.art === "wahl") {
-      feldSetzen(`wahl:${z.id}`, { ort: kap });
+      festlegen(m.wahlen.get(z.id), kap);
       return;
     }
     const p = satz(`punkt:${z.id}`);
